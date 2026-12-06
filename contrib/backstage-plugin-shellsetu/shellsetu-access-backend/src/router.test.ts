@@ -52,7 +52,8 @@ describe.each(databases.eachSupportedId())('the access service on %p', (database
   beforeAll(async () => {
     db = await databases.init(databaseId);
     await db.migrate.latest({ directory: resolvePath(__dirname, '../migrations'), tableName: MIGRATIONS_TABLE });
-  });
+    // Under CI the Postgres runs start a container first, which takes longer than Jest's 5 s default.
+  }, 120_000);
 
   beforeEach(async () => {
     await db('shellsetu_access_sessions').delete();
