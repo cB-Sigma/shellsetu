@@ -17,7 +17,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cb-sigma/shellsetu.git",
+    "url": "git+https://github.com/cB-Sigma/shellsetu.git",
     "directory": "contrib/backstage-plugin-shellsetu/shellsetu-access-backend"
   },
   "main": "src/index.ts",
