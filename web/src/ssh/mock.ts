@@ -18,7 +18,7 @@
 import type { Target } from "../api";
 import { KDF_BOUNDS } from "../keychain/drivers/local/crypto";
 import { normalizePath } from "../lib/paths";
-import { randomFraction } from "../lib/random";
+import { randomInt } from "../lib/random";
 import { parseLookup } from "../suggest/lookup";
 import type { AuthPrompt, ConnectOptions, ExecOptions, ExecResult, FileEntry, HostKeyInfo, Identity, IdentityInfo, SFTPClient, SSHAlgorithms, SSHConnection, SSHError, SSHStep, Transfer, TransferProgress, WebSSH } from "./api";
 import { createTree, MockFs, nodeSize } from "./mockFs";
@@ -166,7 +166,7 @@ class MockConnection implements SSHConnection {
 	private interrupt: (() => void) | null = null;
 	private stalled = false;
 	private sftpClient: MockSFTP | null = null;
-	private readonly baseLatency = 18 + randomFraction() * 30;
+	private readonly baseLatency = 18 + randomInt(31);
 
 	/** Taken at connect(), as the real client does: the caller removes it from the options straight after. */
 	private readonly identity: ConnectOptions["identity"];
@@ -318,7 +318,7 @@ class MockConnection implements SSHConnection {
 	}
 
 	private sampleLatency(): number {
-		return Math.round(this.baseLatency + randomFraction() * 9);
+		return this.baseLatency + randomInt(10);
 	}
 
 	end(reason: SSHError): void {
@@ -737,7 +737,7 @@ class MockSFTP implements SFTPClient {
 	}
 
 	private async call<T>(fn: () => T): Promise<T> {
-		await sleep(40 + randomFraction() * 60);
+		await sleep(40 + randomInt(61));
 		return fn();
 	}
 
