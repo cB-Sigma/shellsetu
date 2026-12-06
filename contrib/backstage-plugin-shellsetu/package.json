@@ -25,7 +25,7 @@
     "@types/jest": "^30.0.0",
     "jest": "^30.5.0",
     "jsdom": "^27.1.0",
-    "typescript": "~5.9.0"
+    "typescript": "~6.0.3"
   },
   "overrides": {
     "@backstage/cli-module-build": {
