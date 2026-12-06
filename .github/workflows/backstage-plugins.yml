@@ -2,7 +2,8 @@ name: Backstage plugins
 
 # The three packages in contrib/backstage-plugin-shellsetu: checked on every change to them, and published to npm
 # from a tag backstage-plugins-v<version> (the version in all three package.json files). Release steps:
-# contrib/backstage-plugin-shellsetu/README.md, "Releasing".
+# contrib/backstage-plugin-shellsetu/README.md, "Releasing". Instead of pushing the tag, Actions tab -> Backstage plugins
+# -> "Run workflow" on main publishes the version in the package.json files and then creates the tag.
 
 on:
   push:
@@ -15,6 +16,7 @@ on:
     paths:
       - 'contrib/backstage-plugin-shellsetu/**'
       - '.github/workflows/backstage-plugins.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -51,7 +53,7 @@ jobs:
 
   publish:
     name: Publish to npm
-    if: startsWith(github.ref, 'refs/tags/backstage-plugins-v')
+    if: startsWith(github.ref, 'refs/tags/backstage-plugins-v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: check
     runs-on: ubuntu-latest
     # Restrict this environment to backstage-plugins-v* tags in the repository settings.
@@ -67,11 +69,16 @@ jobs:
           registry-url: https://registry.npmjs.org
           cache: npm
           cache-dependency-path: contrib/backstage-plugin-shellsetu/package-lock.json
-      - name: The tag matches every package version
+      - name: The tag (or, for a manual run, the first package) matches every package version
         env:
           TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
         run: |
-          want="${TAG#backstage-plugins-v}"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            want="$(node -p "require('./shellsetu-backend/package.json').version")"
+          else
+            want="${TAG#backstage-plugins-v}"
+          fi
           for dir in shellsetu-backend shellsetu-access-backend shellsetu; do
             have="$(node -p "require('./$dir/package.json').version")"
             if [ "$have" != "$want" ]; then
@@ -102,3 +109,24 @@ jobs:
             case "$version" in *-*) tag=next ;; esac
             npm publish --workspace "$dir" --provenance --access public --tag "$tag"
           done
+
+  tag:
+    name: Release tag
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag the published version
+        run: |
+          tag="backstage-plugins-v$(node -p "require('./shellsetu-backend/package.json').version")"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "Backstage plugins $tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"

@@ -3,20 +3,69 @@ name: Release
 # linux/arm64 (ghcr.io/cb-sigma/shellsetu:1.2.3, :1.2 and :latest; a prerelease tag such as v1.2.3-rc.1 only
 # :1.2.3-rc.1), and a GitHub release with the command-line client (shellsetu) for Linux, macOS and Windows, built by
 # GoReleaser (.goreleaser.yaml).
+#
+# Two ways to cut one:
+#   * Push a tag vX.Y.Z.
+#   * Actions tab -> Release -> "Run workflow" on main with the version (X.Y.Z): the first job creates the tag vX.Y.Z on
+#     that commit, refusing a version that already has a tag, and the rest runs from it.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, without the v (for example 0.1.0 or 0.2.0-rc.1)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  tag:
+    name: Release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the pushed tag, or create one for a manual run
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" != "workflow_dispatch" ]; then
+            echo "ref=$REF_NAME" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s' "$INPUT_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::version must look like 1.2.3 or 1.2.3-rc.1, got: $INPUT_VERSION"
+            exit 1
+          fi
+          tag="v$INPUT_VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::tag $tag already exists"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "ShellSetu $tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+          echo "ref=$tag" >> "$GITHUB_OUTPUT"
+
   check:
     name: Lint and test
+    needs: tag
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.tag.outputs.ref }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -32,13 +81,15 @@ jobs:
 
   image:
     name: Container image
-    needs: check
+    needs: [tag, check]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.tag.outputs.ref }}
       - name: Image tags
         id: meta
         uses: docker/metadata-action@v6
@@ -48,8 +99,8 @@ jobs:
           # only its own version tag.
           flavor: latest=auto
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ needs.tag.outputs.ref }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.tag.outputs.ref }}
           labels: |
             org.opencontainers.image.title=ShellSetu
             org.opencontainers.image.licenses=Apache-2.0
@@ -71,13 +122,14 @@ jobs:
 
   goreleaser:
     name: GitHub release
-    needs: check
+    needs: [tag, check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.tag.outputs.ref }}
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
@@ -89,3 +141,4 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ needs.tag.outputs.ref }}
