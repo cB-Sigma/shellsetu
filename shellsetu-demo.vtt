@@ -1,0 +1,114 @@
+WEBVTT
+
+1
+00:00:00.400 --> 00:00:09.500
+Everyone offers SSH. What matters is fitting what you already run, like this self-hosted NetBird network.
+
+2
+00:00:09.500 --> 00:00:18.400
+NetBird's policies let engineers reach the SSH servers, not payments. ShellSetu asks NetBird, person by person.
+
+3
+00:00:18.400 --> 00:00:25.300
+SSH in a browser tab, nothing to install. Sign-in is OIDC, like Entra ID or Okta.
+
+4
+00:00:25.300 --> 00:00:29.500
+NetBird won't let Ada reach pay-1, so it isn't listed.
+
+5
+00:00:29.500 --> 00:00:33.100
+Your Vault CA signs a 30-minute certificate.
+
+6
+00:00:33.100 --> 00:00:39.900
+Ada connects to web-1 with that certificate, and checks the host key before trusting it.
+
+7
+00:00:39.900 --> 00:00:48.400
+A real OpenSSH server, reached over NetBird, that trusts Vault's CA.
+
+8
+00:00:48.400 --> 00:01:11.800
+Now the commands an auditor cares about. auditd on the server records every one of them, with the production rules.
+
+9
+00:01:11.800 --> 00:01:21.700
+Connect as… also picks the port: db-1 answers on 2222 too.
+
+10
+00:01:21.700 --> 00:01:24.800
+Still through the relay, on NetBird.
+
+11
+00:01:24.800 --> 00:01:32.200
+Files work too: SFTP over the same relay, in a tab of its own.
+
+12
+00:01:32.200 --> 00:01:46.700
+Saved keys live in Ada's own folder in Vault. The browser keeps none of it, and each key is fetched for one connection at a time.
+
+13
+00:01:46.700 --> 00:01:53.600
+Here, build-1 opens with a key from Vault, for this one login.
+
+14
+00:01:53.600 --> 00:02:01.900
+Ada types in a payments server by hand. The relay asks NetBird first. NetBird says no, and nothing is dialled.
+
+15
+00:02:01.900 --> 00:02:10.400
+Closing a tab ends its session. The relay logs it, and sends a webhook.
+
+16
+00:02:10.400 --> 00:02:23.700
+Now Grace turns off the NetBird policy that lets engineers reach the SSH servers.
+
+17
+00:02:23.700 --> 00:02:27.900
+Within seconds, Ada's open session ends.
+
+18
+00:02:27.900 --> 00:02:33.900
+Access revoked in NetBird ends the session. Grace turns it back on.
+
+19
+00:02:33.900 --> 00:02:41.000
+Every step lands in the relay's own audit log: certificates, sessions, refusals.
+
+20
+00:02:41.000 --> 00:02:45.100
+It feeds your catalog too: here, Backstage.
+
+21
+00:02:45.100 --> 00:02:55.700
+A sessions plugin, built from the relay's signed webhooks: who, which server, how long, and how it ended.
+
+22
+00:02:55.700 --> 00:03:02.400
+ShellSetu's Show logs link lands here, filtered to one certificate serial.
+
+23
+00:03:02.400 --> 00:03:12.700
+From each session, one click opens the server-side trail in Grafana.
+
+24
+00:03:12.700 --> 00:03:22.700
+One session, end to end: the relay, the sshd login, each command, and the close.
+
+25
+00:03:22.700 --> 00:03:31.200
+sshd names Ada from the certificate, and its serial matches the relay's.
+
+26
+00:03:31.200 --> 00:03:41.300
+auditd ties every command to that login, as Ada, even under sudo.
+
+27
+00:03:41.300 --> 00:03:50.900
+Right down to the relay closing the session.
+
+28
+00:03:50.900 --> 00:03:57.400
+And the raw records, in the logs you already keep.
+

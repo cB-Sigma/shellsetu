@@ -1,0 +1,70 @@
+WEBVTT
+
+1
+00:00:04.900 --> 00:00:12.800
+This time, your catalog decides. In Backstage, each SSH server is a catalog resource, owned by a team.
+
+2
+00:00:12.800 --> 00:00:16.700
+Ada is in team-web, which owns web-1.
+
+3
+00:00:16.700 --> 00:00:20.200
+ShellSetu asks Backstage who gets what.
+
+4
+00:00:20.200 --> 00:00:23.700
+Ada signs in through OIDC.
+
+5
+00:00:23.700 --> 00:00:30.600
+Backstage allows web-1 and db-1. pay-1 isn't hers, so it can't be found.
+
+6
+00:00:30.600 --> 00:00:34.700
+web-1 opens, checked with Backstage first.
+
+7
+00:00:34.700 --> 00:00:43.400
+Now Grace adds Ada to team-payments, in the catalog's YAML.
+
+8
+00:00:43.400 --> 00:00:48.100
+Backstage picks up the change within seconds.
+
+9
+00:00:48.100 --> 00:00:56.300
+Ada refreshes, and pay-1 is there.
+
+10
+00:00:56.300 --> 00:01:02.900
+It opens. Not one ShellSetu setting changed.
+
+11
+00:01:02.900 --> 00:01:07.100
+Backstage shows who may open pay-1, and the live session.
+
+12
+00:01:07.100 --> 00:01:10.100
+Then Grace removes her again.
+
+13
+00:01:10.100 --> 00:01:33.000
+Within one heartbeat, Backstage tells the relay to cut Ada's pay-1 session.
+
+14
+00:01:33.000 --> 00:01:55.200
+And it ends: Access ended. web-1 stays open, because team-web still owns it.
+
+15
+00:01:55.200 --> 00:02:03.600
+pay-1's record shows Ada is gone, and her session ended because access was withdrawn.
+
+16
+00:02:03.600 --> 00:02:07.200
+Ada's page lists all her sessions.
+
+17
+00:02:07.200 --> 00:02:12.280
+Add NetBird on top, and it can only take access away.
+
