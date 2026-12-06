@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<!-- viewport-fit=cover: the layout keeps clear of a notch and the home bar itself (safe-area insets, styles/mobile.css);
+		     resizes-content: on Android the on-screen keyboard shrinks the layout instead of covering it. -->
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+		<meta name="color-scheme" content="dark light" />
+		<!-- Inline icon, the ShellSetu mark (src/components/Mark.tsx) in the light or dark theme's accent: the repository holds no image files -->
+		<link
+			rel="icon"
+			href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cstyle%3Erect%7Bfill:%232563eb%7Dg%7Bstroke:%23fff%7D%40media (prefers-color-scheme:dark)%7Brect%7Bfill:%236ea8fe%7Dg%7Bstroke:%2308111f%7D%7D%3C/style%3E%3Crect width='32' height='32' rx='8'/%3E%3Cg fill='none' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 14.5Q16 4.5 26 14.5'/%3E%3Cpath d='M10 17.5l4.25 3.25L10 24'/%3E%3Cpath d='M17.5 24h5'/%3E%3C/g%3E%3C/svg%3E"
+		/>
+		<title>ShellSetu</title>
+		<!-- The SSH client (Go's loader and the WebAssembly file) is fetched while the app's own script still loads -->
+		<link rel="preload" href="/wasm_exec.js" as="script" />
+		<link rel="preload" href="/ssh.wasm" as="fetch" type="application/wasm" crossorigin />
+		<!-- Runtime configuration: written by the Go server at startup from its VITE_* environment (see src/config.ts) -->
+		<script src="/__import_meta_env__.js"></script>
+	</head>
+	<body>
+		<div id="root"></div>
+		<script type="module" src="/src/main.tsx"></script>
+	</body>
+</html>

@@ -1,0 +1,89 @@
+/* Design tokens: every colour, size and timing the UI uses. Dark is the default; light overrides the colours only. */
+:root {
+	color-scheme: dark;
+
+	--font-ui: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+	--font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+	/* 4px spacing scale */
+	--s-1: 4px;
+	--s-2: 8px;
+	--s-3: 12px;
+	--s-4: 16px;
+	--s-5: 20px;
+	--s-6: 24px;
+	--s-8: 32px;
+
+	--r-sm: 6px;
+	--r-md: 8px;
+	--r-lg: 10px;
+
+	--t-fast: 120ms;
+	--t: 160ms;
+	--ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+
+	--sidebar-w: 256px;
+	--tabs-h: 40px;
+	--status-h: 30px;
+
+	--bg: #0b0d10;
+	--bg-sidebar: #0f1216;
+	--surface: #14181d;
+	--surface-2: #1a1f26;
+	--surface-3: #232932;
+	--border: #1d2229;
+	--border-strong: #2c333e;
+	--text: #e4e8ee;
+	--text-2: #a5afbc;
+	--text-3: #7c8796;
+
+	--accent: #6ea8fe;
+	--accent-hover: #8ab9ff;
+	--accent-soft: rgba(110, 168, 254, 0.13);
+	--accent-ring: rgba(110, 168, 254, 0.55);
+	--on-accent: #08111f;
+
+	--ok: #5cc482;
+	--ok-soft: rgba(92, 196, 130, 0.13);
+	--warn: #e3ae52;
+	--warn-soft: rgba(227, 174, 82, 0.13);
+	--err: #f1766e;
+	--err-soft: rgba(241, 118, 110, 0.13);
+	--err-strong: #e5534b;
+	--on-danger: #ffffff;
+
+	--scrim: rgba(4, 6, 9, 0.62);
+	--shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+:root[data-theme="light"] {
+	color-scheme: light;
+
+	--bg: #ffffff;
+	--bg-sidebar: #f5f6f8;
+	--surface: #ffffff;
+	--surface-2: #eceef2;
+	--surface-3: #e1e4ea;
+	--border: #e2e5ea;
+	--border-strong: #cdd2da;
+	--text: #1b212b;
+	--text-2: #4c5665;
+	--text-3: #6b7584;
+
+	--accent: #2563eb;
+	--accent-hover: #1d53cf;
+	--accent-soft: rgba(37, 99, 235, 0.1);
+	--accent-ring: rgba(37, 99, 235, 0.45);
+	--on-accent: #ffffff;
+
+	--ok: #18794e;
+	--ok-soft: rgba(24, 121, 78, 0.1);
+	--warn: #9a6700;
+	--warn-soft: rgba(154, 103, 0, 0.12);
+	--err: #c9302c;
+	--err-soft: rgba(201, 48, 44, 0.09);
+	--err-strong: #c9302c;
+
+	--scrim: rgba(27, 33, 43, 0.32);
+	--shadow-pop: 0 16px 40px rgba(27, 33, 43, 0.16), 0 2px 8px rgba(27, 33, 43, 0.08);
+}

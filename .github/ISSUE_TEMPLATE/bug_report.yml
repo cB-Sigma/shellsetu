@@ -1,0 +1,43 @@
+name: Bug report
+description: A connection that fails, a crash, or the page or relay doing something unexpected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not paste private keys, passwords, tokens or certificates, and report security problems privately
+        (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what did you get? Include the sentence the page showed, if any.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ShellSetu version
+      description: The page's About dialog (page and SSH client), or `shellsetu version` for the command-line client
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and operating system
+      description: e.g. Firefox 150 on Ubuntu 26.04, Safari on iPadOS
+  - type: textarea
+    id: setup
+    attributes:
+      label: How the relay is set up
+      description: |
+        Trial (`SSH_TARGETS` only) or with sign-in; which identity provider, certificate issuer, access service or
+        mesh; how it is deployed (the container image, behind which ingress). Name the settings, not secret values.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relay log lines
+      description: The relay's log around the problem. It never holds keys, tokens or passwords; redact host names as needed.
+      render: text

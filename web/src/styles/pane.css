@@ -1,0 +1,247 @@
+/* A tab's pane (a terminal or a file browser) and what both show over it: connect steps, failures, the banner. */
+.pane {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	min-width: 0;
+	min-height: 0;
+}
+.pane[hidden] {
+	display: none;
+}
+
+/* A Files tab: the file browser fills the pane, under the banner when there is one. */
+.files-area {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	container: files / inline-size;
+	background: var(--bg);
+	overflow: hidden;
+}
+.files-area > .banner {
+	position: static;
+	flex: none;
+}
+.files-loading {
+	display: block;
+	flex: 1;
+}
+
+/* --- Connect overlay --- */
+.overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 5;
+	display: grid;
+	place-items: center;
+	padding: var(--s-6);
+	overflow: auto;
+	background: var(--bg);
+	animation: fade-in var(--t) var(--ease);
+}
+.overlay[data-over-content] {
+	background: color-mix(in srgb, var(--bg) 72%, transparent);
+	backdrop-filter: blur(2px);
+}
+.connect-card {
+	width: min(400px, 100%);
+	padding: var(--s-5);
+	border: 1px solid var(--border);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+}
+.overlay[data-over-content] .connect-card {
+	border-color: var(--border-strong);
+	box-shadow: var(--shadow-pop);
+}
+.connect-head h2 {
+	font-size: 15px;
+	font-weight: 600;
+	letter-spacing: -0.005em;
+}
+.connect-head p {
+	margin-top: 2px;
+	color: var(--text-2);
+}
+.connect-head p.mono {
+	color: var(--text-3);
+	font-size: 11.5px;
+}
+.connect-icon {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	margin-bottom: var(--s-3);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	color: var(--text-2);
+}
+.connect-icon[data-tone="error"] {
+	background: var(--err-soft);
+	color: var(--err);
+}
+.connect-detail {
+	display: block;
+	margin-top: var(--s-3);
+	padding: var(--s-2) 10px;
+	border-radius: var(--r-sm);
+	background: var(--bg);
+	color: var(--text-3);
+	font: 11.5px/1.5 var(--font-mono);
+	overflow-wrap: anywhere;
+}
+.steps {
+	display: grid;
+	gap: 2px;
+	margin: var(--s-4) 0 0;
+	padding: 0;
+	list-style: none;
+}
+.steps li {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 28px;
+	color: var(--text-3);
+	transition: color var(--t) var(--ease);
+}
+.steps li[data-status="done"] {
+	color: var(--text-2);
+}
+.steps li[data-status="current"] {
+	color: var(--text);
+	font-weight: 500;
+}
+.step-mark {
+	display: grid;
+	place-items: center;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	flex: none;
+}
+.steps li[data-status="pending"] .step-mark::after {
+	content: "";
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--border-strong);
+}
+.steps li[data-status="done"] .step-mark {
+	background: var(--ok-soft);
+	color: var(--ok);
+}
+.steps li[data-status="current"] .step-mark {
+	color: var(--accent);
+}
+.step-note {
+	margin-left: auto;
+	color: var(--text-3);
+	font-size: 12px;
+	font-weight: 400;
+}
+.connect-foot {
+	display: flex;
+	/* Three buttons, or one with a long label, go onto a second row instead of out of the card. */
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--s-2);
+	margin-top: var(--s-4);
+}
+.connect-user {
+	display: flex;
+	/* User and port fit one line on a phone too; what does not goes onto the next. */
+	flex-wrap: wrap;
+	justify-content: center;
+	align-items: center;
+	gap: var(--s-2);
+	margin-top: var(--s-4);
+}
+.connect-user label {
+	color: var(--text-3);
+	font-size: 12px;
+}
+.connect-user .input {
+	width: 110px;
+	flex: none;
+}
+.connect-user .port-input {
+	width: 64px;
+}
+.connect-failure .login-choice {
+	margin-top: var(--s-3);
+	text-align: left;
+}
+.connect-failure .login-choice + .field-hint {
+	margin-top: var(--s-2);
+	text-align: left;
+}
+.connect-user .at {
+	color: var(--text-3);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* --- Banner (reconnecting / ended) --- */
+.banner {
+	position: absolute;
+	inset: 0 0 auto 0;
+	z-index: 4;
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	min-height: 36px;
+	padding: 5px var(--s-2) 5px var(--s-3);
+	border-bottom: 1px solid var(--border-strong);
+	background: var(--surface);
+	color: var(--text-2);
+	animation: banner-in var(--t) var(--ease);
+}
+@keyframes banner-in {
+	from {
+		opacity: 0;
+		transform: translateY(-4px);
+	}
+}
+.banner[data-tone="warning"] {
+	border-bottom-color: color-mix(in srgb, var(--warn) 35%, var(--border-strong));
+	background: color-mix(in srgb, var(--surface) 90%, var(--warn));
+}
+.banner[data-tone="warning"] > svg {
+	color: var(--warn);
+}
+.banner[data-tone="error"] {
+	border-bottom-color: color-mix(in srgb, var(--err) 35%, var(--border-strong));
+	background: color-mix(in srgb, var(--surface) 90%, var(--err));
+}
+.banner[data-tone="error"] > svg {
+	color: var(--err);
+}
+.banner-text {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	flex: 1;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+}
+.banner-text strong {
+	color: var(--text);
+	font-weight: 600;
+}
+.banner-sep,
+.banner-aside {
+	color: var(--text-3);
+}
+.banner-actions {
+	display: flex;
+	gap: 6px;
+	flex: none;
+}

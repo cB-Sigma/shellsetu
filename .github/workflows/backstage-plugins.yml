@@ -1,0 +1,104 @@
+name: Backstage plugins
+
+# The three packages in contrib/backstage-plugin-shellsetu: checked on every change to them, and published to npm
+# from a tag backstage-plugins-v<version> (the version in all three package.json files). Release steps:
+# contrib/backstage-plugin-shellsetu/README.md, "Releasing".
+
+on:
+  push:
+    branches: [main]
+    tags: ['backstage-plugins-v*']
+    paths:
+      - 'contrib/backstage-plugin-shellsetu/**'
+      - '.github/workflows/backstage-plugins.yml'
+  pull_request:
+    paths:
+      - 'contrib/backstage-plugin-shellsetu/**'
+      - '.github/workflows/backstage-plugins.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backstage-plugins-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    working-directory: contrib/backstage-plugin-shellsetu
+
+jobs:
+  check:
+    name: Type-check, lint, test and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: contrib/backstage-plugin-shellsetu/package-lock.json
+      - name: Dependencies
+        run: npm ci
+      - name: Type-check
+        run: npm run tsc
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  publish:
+    name: Publish to npm
+    if: startsWith(github.ref, 'refs/tags/backstage-plugins-v')
+    needs: check
+    runs-on: ubuntu-latest
+    # Restrict this environment to backstage-plugins-v* tags in the repository settings.
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.1
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: contrib/backstage-plugin-shellsetu/package-lock.json
+      - name: The tag matches every package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          want="${TAG#backstage-plugins-v}"
+          for dir in shellsetu-backend shellsetu-access-backend shellsetu; do
+            have="$(node -p "require('./$dir/package.json').version")"
+            if [ "$have" != "$want" ]; then
+              echo "::error::$dir is at $have, the tag says $want"
+              exit 1
+            fi
+          done
+      - name: Dependencies
+        run: npm ci
+      - name: Type-check
+        run: npm run tsc
+      - name: Build
+        run: npm run build
+      # Dependency order: the backends first, then the frontend that names them. A version already on npm is skipped,
+      # so a failed run can be re-run from the same tag.
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in shellsetu-backend shellsetu-access-backend shellsetu; do
+            name="$(node -p "require('./$dir/package.json').name")"
+            version="$(node -p "require('./$dir/package.json').version")"
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm, skipped"
+              continue
+            fi
+            tag=latest
+            case "$version" in *-*) tag=next ;; esac
+            npm publish --workspace "$dir" --provenance --access public --tag "$tag"
+          done

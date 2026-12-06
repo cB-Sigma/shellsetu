@@ -1,0 +1,35 @@
+# Build output (web/dist/.gitkeep is tracked so the embed in web/web.go compiles before the first web build)
+/bin/
+/out/
+*.test
+coverage.out
+web/dist/*
+!web/dist/.gitkeep
+
+# The SSH client built by `make wasm` (the rest of web/public is tracked)
+/web/public/ssh.wasm
+/web/public/wasm_exec.js
+
+# Dependencies
+node_modules/
+
+# Assets downloaded at build time from web/assets.manifest.json
+**/downloaded/
+
+# Environment files (.env.example is tracked and has no real values)
+.env
+.env.*
+!.env.example
+
+# Editor and OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# The e2e server, when built in the repository root
+/server
+
+# The Backstage packages' build output (contrib/backstage-plugin-shellsetu)
+/contrib/backstage-plugin-shellsetu/*/dist/
+/contrib/backstage-plugin-shellsetu/dist-types/

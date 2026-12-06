@@ -1,0 +1,376 @@
+/* Settings, keyboard shortcuts, snippets and About: loaded with the dialogs themselves. */
+
+.dialog-body h3 {
+	margin: var(--s-4) 0 var(--s-1);
+	color: var(--text-3);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.dialog-body h3:first-child {
+	margin-top: 0;
+}
+
+/* --- Settings --- */
+.settings-body,
+.shortcuts-body,
+.about-body,
+.snippets-body {
+	overflow-y: auto;
+}
+/* Rows carry their own spacing, so these bodies are plain blocks rather than the dialog's spaced grid. */
+.settings-body,
+.shortcuts-body,
+.about-body {
+	display: block;
+}
+.about-body p + h3 {
+	margin-top: var(--s-4);
+}
+.setting {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--s-4);
+	min-height: 40px;
+	padding: var(--s-1) 0;
+	border-bottom: 1px solid var(--border);
+}
+.setting-text {
+	display: grid;
+	gap: 1px;
+	min-width: 0;
+}
+.setting-text small {
+	color: var(--text-3);
+	font-size: 12px;
+}
+label.setting-text {
+	cursor: pointer;
+}
+
+.segmented {
+	display: inline-flex;
+	flex: none;
+	padding: 2px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-sm);
+	background: var(--bg);
+}
+.segmented label {
+	padding: 3px 10px;
+	border-radius: 4px;
+	color: var(--text-2);
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	transition:
+		background var(--t-fast) var(--ease),
+		color var(--t-fast) var(--ease);
+}
+.segmented label:hover {
+	color: var(--text);
+}
+.segmented label[data-checked] {
+	background: var(--surface-3);
+	color: var(--text);
+}
+.segmented label:has(:focus-visible) {
+	outline: 2px solid var(--accent-ring);
+	outline-offset: 1px;
+}
+
+/* A <fieldset> without the browser's frame: no border, padding, margin or minimum width of its own. */
+.stepper {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s-1);
+	flex: none;
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.stepper output {
+	min-width: 44px;
+	text-align: center;
+	font-size: 12px;
+}
+
+.select {
+	width: auto;
+	flex: none;
+	padding-right: var(--s-1);
+}
+
+/* A checkbox drawn as a switch */
+.switch {
+	appearance: none;
+	position: relative;
+	flex: none;
+	width: 32px;
+	height: 18px;
+	margin: 0;
+	border-radius: 9px;
+	background: var(--surface-3);
+	cursor: pointer;
+	transition: background var(--t-fast) var(--ease);
+}
+.switch::after {
+	content: "";
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: var(--text-2);
+	transition:
+		transform var(--t-fast) var(--ease),
+		background var(--t-fast) var(--ease);
+}
+.switch:hover {
+	background: var(--border-strong);
+}
+.switch:checked {
+	background: var(--accent);
+}
+.switch:checked::after {
+	transform: translateX(14px);
+	background: var(--on-accent);
+}
+
+/* --- Keyboard shortcuts --- */
+.shortcuts-body section + section {
+	margin-top: var(--s-4);
+}
+.shortcuts-body dl {
+	margin: 0;
+}
+.shortcuts-body dl > div {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--s-4);
+	min-height: 32px;
+	border-bottom: 1px solid var(--border);
+}
+.shortcuts-body dt {
+	color: var(--text-2);
+}
+.shortcuts-body dd {
+	margin: 0;
+	flex: none;
+}
+
+/* --- About --- */
+.about-body p {
+	color: var(--text-2);
+	line-height: 1.55;
+}
+.about-body .facts {
+	margin-bottom: var(--s-2);
+}
+
+/* --- Snippets --- */
+.snippets-body {
+	display: grid;
+	gap: var(--s-3);
+	min-height: 120px;
+}
+.snippet-list {
+	display: grid;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.snippet {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	min-height: 48px;
+	padding: var(--s-1) 0;
+	border-bottom: 1px solid var(--border);
+}
+.snippet-text {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	gap: 1px;
+}
+.snippet-text code {
+	color: var(--text-3);
+	font: 12px var(--font-mono);
+}
+.snippets-empty {
+	display: grid;
+	justify-items: center;
+	gap: var(--s-2);
+	padding: var(--s-6) var(--s-4);
+	color: var(--text-3);
+	text-align: center;
+}
+.snippets-empty strong {
+	color: var(--text);
+}
+.snippets-empty .btn {
+	margin-top: var(--s-2);
+}
+.snippets-note {
+	color: var(--text-3);
+	font-size: 12px;
+}
+
+/* What a confirm question is about, shown as it is (a paste, say). */
+.confirm-preview {
+	margin: 0;
+	padding: var(--s-2) var(--s-3);
+	max-height: 180px;
+	overflow: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--r-sm);
+	background: var(--surface-2);
+	font-size: 12px;
+	line-height: 1.5;
+	white-space: pre;
+}
+
+/* --- Keychain --- */
+.keychain-body {
+	display: grid;
+	gap: var(--s-4);
+	min-height: 160px;
+	align-content: start;
+}
+.keychain-body section {
+	display: grid;
+	gap: var(--s-1);
+}
+.keychain-body h3 {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-2);
+	margin: 0;
+	color: var(--text-2);
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+}
+.keychain-body h3 .count {
+	color: var(--text-3);
+	font-weight: 500;
+}
+.keychain-empty {
+	margin: 0;
+	color: var(--text-3);
+	font-size: 12px;
+	line-height: 1.5;
+}
+.keychain-list {
+	display: grid;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.keychain-row {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	min-height: 56px;
+	padding: var(--s-2) 0;
+	border-bottom: 1px solid var(--border);
+}
+.keychain-icon {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border-radius: var(--r-sm);
+	background: var(--surface-2);
+	color: var(--text-2);
+}
+.keychain-text {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	gap: 2px;
+	font-size: 12px;
+	color: var(--text-2);
+}
+.keychain-text strong {
+	color: var(--text);
+	font-size: 13px;
+	font-weight: 500;
+}
+.keychain-text small {
+	color: var(--text-3);
+	font-size: 11px;
+}
+.keychain-text [data-tone="error"] {
+	color: var(--err);
+}
+.keychain-facts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.keychain-facts .chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+.keychain-status {
+	min-height: 20px;
+}
+.keychain-body .segmented {
+	justify-self: start;
+}
+
+.new-connection-body {
+	display: grid;
+	gap: var(--s-3);
+}
+.new-connection-body select.input {
+	appearance: auto;
+}
+/* Address and port side by side: the port is at most five digits. */
+.new-connection-body .field-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 84px;
+	gap: var(--s-3);
+}
+
+/* The browser keychain: its tools, its limits, and unlocking (the panel and the picker). */
+.keychain-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.keychain-warnings {
+	margin: 4px 0 0;
+	padding-left: 18px;
+	display: grid;
+	gap: 2px;
+}
+.keychain-limits summary {
+	cursor: pointer;
+	color: var(--text-2);
+	font-size: 12px;
+}
+.keychain-limits[open] summary {
+	margin-bottom: 6px;
+}
+.keychain-unlock {
+	display: grid;
+	gap: 8px;
+}
+.keychain-unlock-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}

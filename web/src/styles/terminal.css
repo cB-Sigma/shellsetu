@@ -1,0 +1,362 @@
+/* The terminal inside a tab's pane. Loaded with the terminal's chunk, after xterm's own stylesheet. */
+.term-area {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	background: var(--bg);
+	overflow: hidden;
+}
+.term-mount {
+	position: absolute;
+	inset: 10px 4px 6px 14px;
+	transition: opacity var(--t) var(--ease);
+}
+/* The visual bell: a brief inset glow instead of a sound */
+.term-area::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	box-shadow: inset 0 0 0 2px var(--warn);
+	opacity: 0;
+	transition: opacity var(--t) var(--ease);
+}
+.term-area[data-bell]::after {
+	opacity: 0.8;
+	transition: none;
+}
+.term-area[data-dim] .term-mount {
+	opacity: 0.45;
+}
+.terminal-host {
+	width: 100%;
+	height: 100%;
+}
+.terminal-host .xterm {
+	height: 100%;
+}
+.xterm .xterm-viewport {
+	background-color: transparent !important;
+}
+/* Under the DOM renderer the page blinks the cursor itself (ssh/cursorBlink.ts): xterm's endless CSS animation, which
+   a program's DECSCUSR or the blink mode can still switch on, never runs. (WebGL draws no such element.) */
+.terminal-host .xterm-rows .xterm-cursor.xterm-cursor-blink {
+	animation: none !important;
+}
+/* The dark half of that blink, as xterm's own keyframes draw it (--term-cursor is the theme's cursor colour, set by
+   the session). More specific than xterm's rules for a cursor that does not blink, which are !important too. */
+.terminal-host[data-cursor-off] .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-block {
+	background-color: inherit !important;
+	color: var(--term-cursor) !important;
+}
+.terminal-host[data-cursor-off] .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-bar {
+	box-shadow: none !important;
+}
+.terminal-host[data-cursor-off] .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-underline {
+	border-bottom-style: hidden !important;
+}
+
+/* --- Find bar --- */
+.findbar {
+	position: absolute;
+	top: var(--s-2);
+	right: var(--s-4);
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+	animation: banner-in var(--t) var(--ease);
+}
+.findbar .input {
+	width: 200px;
+	height: 26px;
+	margin-right: 4px;
+}
+.find-count {
+	min-width: 64px;
+	padding-right: 4px;
+	color: var(--text-3);
+	font-size: 12px;
+	text-align: right;
+}
+
+/* --- Autocomplete and the password offer (components/TerminalAssist.tsx) --- */
+.assist-ghost {
+	position: absolute;
+	z-index: 4;
+	overflow: hidden;
+	color: var(--text-3);
+	font-family: var(--font-mono);
+	white-space: pre;
+	pointer-events: none;
+	opacity: 0.75;
+}
+.assist-list {
+	position: absolute;
+	z-index: 7;
+	min-width: 220px;
+	max-width: min(560px, 70%);
+	padding: 4px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+}
+.assist-item {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-3);
+	padding: 3px 8px;
+	border-radius: var(--r-sm);
+	cursor: pointer;
+}
+.assist-item[aria-selected="true"] {
+	background: var(--accent-soft);
+	color: var(--text);
+}
+.assist-label {
+	flex: 1;
+	min-width: 0;
+	font-size: 12.5px;
+}
+.assist-kind {
+	flex: none;
+	max-width: 220px;
+	overflow: hidden;
+	color: var(--text-3);
+	font-size: 11.5px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* A <fieldset> without the browser's frame: its own border and padding, no margin or minimum width. */
+.assist-offer {
+	position: absolute;
+	z-index: 7;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	margin: 0;
+	padding: 4px 4px 4px 10px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+	color: var(--text-2);
+	font-size: 12.5px;
+	animation: banner-in var(--t) var(--ease);
+}
+.assist-offer kbd {
+	color: var(--text-3);
+	font-size: 11px;
+}
+
+/* --- AI suggestions (components/AiPanel.tsx) --- */
+.ai-panel {
+	position: absolute;
+	/* A native dialog's own placement and size (margin: auto, right: 0, fit-content) give way to the panel's. */
+	right: auto;
+	height: auto;
+	margin: 0;
+	z-index: 8;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: min(520px, calc(100% - 16px));
+	max-height: calc(100% - 16px);
+	padding: 8px;
+	overflow-y: auto;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+	color: var(--text-2);
+	font-size: 12.5px;
+}
+.ai-panel:focus {
+	outline: none;
+}
+.ai-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--text);
+	font-weight: 600;
+}
+.ai-provider {
+	color: var(--text-3);
+	font-weight: 400;
+}
+.ai-input {
+	width: 100%;
+}
+.ai-status,
+.ai-message,
+.ai-foot,
+.ai-sent-context {
+	margin: 0;
+}
+.ai-foot {
+	color: var(--text-3);
+	font-size: 11.5px;
+}
+.ai-prose {
+	max-height: 240px;
+	overflow-y: auto;
+	color: var(--text);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.ai-results {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.ai-results:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.ai-result {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px 8px;
+	border: 1px solid transparent;
+	border-radius: var(--r-sm);
+	cursor: pointer;
+}
+.ai-result[aria-selected="true"] {
+	border-color: var(--border-strong);
+	background: var(--accent-soft);
+}
+.ai-command {
+	color: var(--text);
+	font-size: 12.5px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.ai-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.ai-copy-only {
+	color: var(--text-3);
+	font-size: 11.5px;
+}
+.ai-sent summary {
+	color: var(--text-3);
+	cursor: pointer;
+}
+.ai-sent pre {
+	max-height: 160px;
+	margin: 4px 0 0;
+	padding: 6px;
+	overflow: auto;
+	border-radius: var(--r-sm);
+	background: var(--bg, transparent);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.ai-explain {
+	position: absolute;
+	z-index: 6;
+	top: 8px;
+	right: 16px;
+}
+.ai-chip[data-sending] {
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+/* On a phone the panel is a bottom sheet with large targets; the soft keyboard stays up for the person's own Return. */
+@media (max-width: 600px) {
+	.ai-panel {
+		position: fixed;
+		inset: auto 0 0 0 !important;
+		width: auto;
+		max-height: 70vh;
+		border-radius: var(--r-lg) var(--r-lg) 0 0;
+	}
+	.ai-panel .btn.small {
+		min-height: 36px;
+	}
+}
+
+/* --- The keychain picker (components/KeychainPicker.tsx) --- */
+.picker-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-3);
+}
+.picker-prompt {
+	color: var(--text);
+}
+.picker-list {
+	max-height: 320px;
+	overflow-y: auto;
+}
+.picker-group {
+	padding: 10px 8px 4px;
+	color: var(--text-3);
+	font-size: 11.5px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.picker-item {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	padding: 7px 8px;
+	border-radius: var(--r-sm);
+	cursor: pointer;
+}
+.picker-item[aria-selected="true"] {
+	background: var(--accent-soft);
+}
+.picker-label {
+	min-width: 0;
+	font-weight: 500;
+}
+.picker-user {
+	flex: 1;
+	min-width: 0;
+	color: var(--text-3);
+	font-size: 12px;
+}
+.picker-mark {
+	flex: none;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: var(--accent-soft);
+	color: var(--accent);
+	font-size: 11px;
+}
+.picker-empty,
+.picker-hint {
+	color: var(--text-3);
+	font-size: 12.5px;
+}
+.picker-empty {
+	padding: 12px 8px;
+}
+.picker-confirm {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-2);
+}
+.picker-confirm p {
+	margin: 0;
+}
+.picker-confirm-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--s-2);
+}

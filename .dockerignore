@@ -1,0 +1,15 @@
+.git
+.gitignore
+**/.env
+**/.env.*
+!.env.example
+**/node_modules
+web/dist
+web/public/ssh.wasm
+web/public/wasm_exec.js
+**/downloaded
+bin/
+out/
+coverage.out
+*.test
+*.md

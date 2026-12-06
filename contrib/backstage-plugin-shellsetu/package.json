@@ -1,0 +1,31 @@
+{
+  "name": "backstage-plugin-shellsetu-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Development workspace for the ShellSetu Backstage packages; never published",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": "^24.15.0"
+  },
+  "workspaces": [
+    "shellsetu-backend",
+    "shellsetu-access-backend",
+    "shellsetu"
+  ],
+  "scripts": {
+    "tsc": "tsc",
+    "lint": "npm run lint --workspaces",
+    "test": "CI=true npm run test --workspaces -- --ci",
+    "build": "npm run build --workspaces"
+  },
+  "devDependencies": {
+    "@backstage/cli": "^0.36.8",
+    "@backstage/cli-defaults": "^0.1.8",
+    "@jest/environment-jsdom-abstract": "^30.5.0",
+    "@types/jest": "^30.0.0",
+    "jest": "^30.5.0",
+    "jsdom": "^27.1.0",
+    "typescript": "~5.9.0"
+  },
+  "prettier": "@backstage/cli/config/prettier"
+}

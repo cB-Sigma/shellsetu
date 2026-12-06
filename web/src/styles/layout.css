@@ -1,0 +1,1169 @@
+/* App frame: sidebar, tab strip, workspace, status bar. */
+.app {
+	display: grid;
+	grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+	height: 100dvh;
+}
+
+/* --- Sidebar --- */
+.sidebar {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	border-right: 1px solid var(--border);
+	background: var(--bg-sidebar);
+}
+
+.brand {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 48px;
+	padding: 0 var(--s-3) 0 14px;
+	flex: none;
+}
+.brand h1 {
+	flex: 1;
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.palette-hint {
+	display: inline-flex;
+	gap: 3px;
+	padding: 3px;
+	border: 0;
+	border-radius: var(--r-sm);
+	background: transparent;
+	opacity: 0.8;
+	transition: opacity var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+.palette-hint:hover {
+	opacity: 1;
+	background: var(--surface-2);
+}
+
+.search {
+	position: relative;
+	padding: 0 var(--s-3);
+	flex: none;
+}
+.search svg {
+	position: absolute;
+	left: 21px;
+	top: 8px;
+	color: var(--text-3);
+	pointer-events: none;
+}
+.search .input {
+	padding-left: 30px;
+	background: var(--surface);
+	border-color: var(--border);
+}
+.search .input::-webkit-search-cancel-button {
+	display: none;
+}
+
+.section-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 32px;
+	margin-top: var(--s-2);
+	padding: 0 var(--s-3) 0 14px;
+	color: var(--text-3);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	flex: none;
+}
+.section-head .count {
+	flex: 1;
+	font-weight: 500;
+	letter-spacing: 0;
+	font-variant-numeric: tabular-nums;
+}
+.section-head span:first-child:last-of-type {
+	flex: 1;
+}
+.section-head .icon-btn {
+	margin-left: auto;
+}
+.section-head .icon-btn + .icon-btn {
+	margin-left: 0;
+}
+.personal-hosts .section-head {
+	padding-left: 6px;
+}
+.personal-hosts .hosts-message {
+	padding: var(--s-2) var(--s-3);
+}
+.personal-local {
+	border-top: 1px solid var(--border);
+	margin-top: var(--s-2);
+	padding-top: var(--s-2);
+}
+.own-connection {
+	display: grid;
+	grid-template-columns: 1fr auto auto;
+	align-items: center;
+	gap: 2px 4px;
+	padding-bottom: var(--s-2);
+	margin-bottom: var(--s-2);
+	border-bottom: 1px solid var(--border);
+	font-size: 12px;
+}
+.own-connection .label {
+	grid-column: 1 / -1;
+}
+
+.hosts {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 0 var(--s-2) var(--s-2);
+}
+.host-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: grid;
+	gap: 1px;
+}
+.host {
+	position: relative;
+	display: flex;
+	align-items: center;
+	border-radius: var(--r-sm);
+	transition: background var(--t-fast) var(--ease);
+}
+.host:hover,
+.host:focus-within,
+.host[data-menu] {
+	background: var(--surface-2);
+}
+.host[data-active] {
+	background: var(--accent-soft);
+}
+.host-main {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex: 1;
+	min-width: 0;
+	height: 42px;
+	padding: 0 6px 0 8px;
+	border: 0;
+	border-radius: var(--r-sm);
+	background: transparent;
+	text-align: left;
+}
+.host-main:focus-visible {
+	outline-offset: -2px;
+}
+.host-text {
+	display: grid;
+	min-width: 0;
+	line-height: 1.3;
+}
+.host-name {
+	font-weight: 500;
+}
+.host-addr {
+	color: var(--text-3);
+	font-size: 11px;
+}
+/* Always there, quiet until the row is pointed at: the way to a host's files must not need discovering. */
+.host-files {
+	flex: none;
+	margin-right: 6px;
+	color: var(--text-3);
+}
+.host:hover .host-files,
+.host-files:focus-visible {
+	color: var(--text-2);
+}
+.host .host-files:hover {
+	background: var(--surface-3);
+	color: var(--text);
+}
+.host-more {
+	position: absolute;
+	right: 32px;
+	opacity: 0;
+	background: var(--surface-2);
+	transition: opacity var(--t-fast) var(--ease);
+}
+.host:hover .host-more,
+.host-more:focus-visible,
+.host[data-menu] .host-more {
+	opacity: 1;
+}
+.host[data-active] .host-more {
+	background: color-mix(in srgb, var(--bg-sidebar) 80%, var(--accent));
+}
+.host.skeleton {
+	height: 42px;
+	gap: 10px;
+	padding: 0 8px;
+}
+.host.skeleton:hover {
+	background: none;
+}
+.host.skeleton .bar {
+	height: 10px;
+	border-radius: 5px;
+	background: var(--surface-2);
+	animation: pulse 1.4s ease-in-out infinite;
+}
+.hosts-message {
+	display: grid;
+	justify-items: center;
+	gap: 4px;
+	padding: var(--s-6) var(--s-4);
+	color: var(--text-3);
+	text-align: center;
+	font-size: 12px;
+}
+.hosts-message strong {
+	color: var(--text-2);
+	font-weight: 500;
+	font-size: 13px;
+}
+.hosts-message .btn {
+	margin-top: var(--s-2);
+}
+
+/* A <dialog> shown in place: the browser's own centring, size and colours are taken off, .menu draws the box. */
+.connect-as {
+	inset: auto;
+	width: 300px;
+	height: auto;
+	margin: 0;
+	padding: var(--s-3);
+	color: inherit;
+}
+.connect-as form {
+	display: grid;
+	gap: var(--s-2);
+}
+/* The connections saved for the host: a row each, the most recently used (what a click on the host uses) marked. */
+.saved-connections {
+	display: grid;
+	gap: 6px;
+	margin-bottom: var(--s-3);
+	padding-bottom: var(--s-3);
+	border-bottom: 1px solid var(--border);
+}
+.saved-connections ul {
+	display: grid;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.saved-connections li {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	border-radius: 5px;
+}
+.saved-connections li[data-default] {
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+.saved-main {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: var(--s-2);
+	min-width: 0;
+	height: 28px;
+	padding: 0 var(--s-2);
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--text);
+	font-size: 12px;
+	text-align: left;
+}
+.saved-main:hover,
+.saved-main:focus-visible {
+	background: var(--surface-2);
+}
+.saved-main svg {
+	flex: none;
+	color: var(--text-3);
+}
+.saved-main .mono {
+	flex: none;
+	max-width: 50%;
+}
+.saved-how {
+	color: var(--text-3);
+}
+/* The identities of the person's keychain, in the same rows as the saved connections; a long list scrolls. */
+.keychain-identities ul {
+	max-height: 132px;
+	overflow-y: auto;
+}
+.keychain-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+}
+.keychain-identities .saved-main .saved-how {
+	margin-left: auto;
+}
+/* A plain checkbox with its sentence: the opt-in to save something in the keychain. */
+.keep-check {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	color: var(--text-2);
+	font-size: 12px;
+	cursor: pointer;
+}
+.keep-check input {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	margin: 0;
+	accent-color: var(--accent);
+}
+.keep-check:has(:focus-visible) {
+	outline: 2px solid var(--accent-ring);
+	outline-offset: 2px;
+	border-radius: 3px;
+}
+.keychain-save {
+	display: grid;
+	gap: var(--s-2);
+}
+.connect-as-row {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+}
+.connect-as-row > .input:first-child {
+	flex: 1;
+	min-width: 0;
+}
+/* The port a listed server is opened on (lib/ports.ts): at most five digits. */
+.port-input {
+	width: 64px;
+	flex: none;
+}
+.port-colon {
+	color: var(--text-3);
+	margin: 0 -4px;
+}
+.connect-as form > .btn.ghost.small {
+	justify-self: start;
+}
+.field-hint {
+	color: var(--text-3);
+	font-size: 12px;
+}
+
+/* How a connection logs in: a radio group drawn as a short list (the "Connect as" menu, the card of a refused login). */
+.login-choice {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+}
+.login-options {
+	display: grid;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-sm);
+	background: var(--bg);
+}
+.login-options label {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	padding: 5px var(--s-2);
+	border-radius: 4px;
+	color: var(--text-2);
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	transition:
+		background var(--t-fast) var(--ease),
+		color var(--t-fast) var(--ease);
+}
+.login-options label:hover {
+	color: var(--text);
+}
+.login-options label[data-checked] {
+	background: var(--surface-3);
+	color: var(--text);
+}
+.login-options label:has(:focus-visible) {
+	outline: 2px solid var(--accent-ring);
+	outline-offset: 1px;
+}
+.login-options svg {
+	flex: none;
+}
+
+/* What the server says with its question, in its own words: line breaks kept, long words broken. */
+.auth-prompt-says {
+	display: grid;
+	gap: 2px;
+	color: var(--text-2);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.auth-prompt .field > label {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* --- Account (who is signed in) --- */
+.account {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: var(--s-2) var(--s-2) 0;
+	padding: var(--s-2) var(--s-3);
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	flex: none;
+}
+.account-icon {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	background: var(--surface-3);
+	color: var(--text-2);
+	flex: none;
+}
+.account-icon[data-tone="error"],
+.identity-icon[data-tone="error"] {
+	background: color-mix(in srgb, var(--err) 14%, transparent);
+	color: var(--err);
+}
+.account-text {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	line-height: 1.3;
+}
+.account-text strong {
+	font-weight: 600;
+	font-size: 12.5px;
+}
+.account-text span {
+	color: var(--text-3);
+	font-size: 11px;
+}
+.account-trouble {
+	align-items: flex-start;
+}
+.account-out {
+	display: grid;
+	gap: var(--s-2);
+	border-style: dashed;
+	border-color: var(--border-strong);
+	background: transparent;
+}
+.account-out .btn {
+	justify-content: center;
+}
+
+/* --- Identity card --- */
+.identity {
+	display: grid;
+	gap: var(--s-2);
+	margin: var(--s-2);
+	padding: var(--s-3);
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	flex: none;
+}
+.identity-empty {
+	padding: 0;
+	border-style: dashed;
+	border-color: var(--border-strong);
+	background: transparent;
+}
+.identity-import {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: var(--s-3);
+	border: 0;
+	border-radius: var(--r-md);
+	background: transparent;
+	text-align: left;
+	transition: background var(--t-fast) var(--ease);
+}
+.identity-import:hover {
+	background: var(--surface-2);
+}
+.identity-import-icon,
+.identity-icon {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border-radius: var(--r-sm);
+	background: var(--accent-soft);
+	color: var(--accent);
+	flex: none;
+}
+.identity-import-text {
+	display: grid;
+	line-height: 1.35;
+}
+.identity-import-text strong {
+	font-weight: 600;
+}
+.identity-import-text span {
+	color: var(--text-3);
+	font-size: 12px;
+}
+.identity-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.identity-title {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	margin-left: 2px;
+	line-height: 1.3;
+}
+.identity-title strong {
+	font-weight: 600;
+	font-size: 12.5px;
+}
+.identity-title span {
+	color: var(--text-3);
+	font-size: 10.5px;
+}
+.identity-expiry {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+.meter {
+	height: 3px;
+	border-radius: 2px;
+	background: var(--surface-3);
+	overflow: hidden;
+}
+/* No transition: one that lasts as long as the time between two updates would keep the page drawing frames forever,
+   which holds back the echo of every key typed in a terminal (ssh/cursorBlink.ts). It moves in 30 s steps instead. */
+.meter span {
+	display: block;
+	height: 100%;
+	border-radius: 2px;
+	background: var(--ok);
+}
+.meter[data-tone="warning"] span {
+	background: var(--warn);
+}
+.meter[data-tone="error"] span {
+	background: var(--err);
+}
+.identity-note {
+	color: var(--text-3);
+	font-size: 11px;
+	line-height: 1.4;
+}
+
+/* The keychain, named in words (Sidebar.tsx, KeychainEntry). */
+.keychain-entry {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	margin: 0 var(--s-2) var(--s-2);
+	flex: none;
+	justify-content: flex-start;
+}
+.keychain-entry-state {
+	margin-left: auto;
+	color: var(--text-3);
+	font-size: 11.5px;
+}
+
+.sidebar-foot {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	height: var(--status-h);
+	padding: 0 var(--s-2) 0 14px;
+	border-top: 1px solid var(--border);
+	color: var(--text-3);
+	font-size: 11.5px;
+	flex: none;
+}
+.engine {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	text-align: left;
+}
+.engine .dot {
+	width: 6px;
+	height: 6px;
+	box-shadow: none;
+}
+.engine[data-status="error"] {
+	color: var(--err);
+}
+button.engine:hover {
+	text-decoration: underline;
+}
+
+/* --- Main column --- */
+.main {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	background: var(--bg);
+}
+
+.tabs {
+	display: flex;
+	align-items: stretch;
+	height: var(--tabs-h);
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-sidebar);
+	flex: none;
+}
+.tablist {
+	display: flex;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.tab {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	min-width: 120px;
+	max-width: 220px;
+	padding: 0 6px 0 var(--s-3);
+	border-right: 1px solid var(--border);
+	color: var(--text-2);
+	cursor: default;
+	user-select: none;
+	transition:
+		background var(--t-fast) var(--ease),
+		color var(--t-fast) var(--ease);
+}
+.tab:hover {
+	background: var(--surface);
+	color: var(--text);
+}
+.tab[aria-selected="true"] {
+	background: var(--bg);
+	color: var(--text);
+}
+.tab[aria-selected="true"]::after {
+	content: "";
+	position: absolute;
+	inset: auto 0 -1px 0;
+	height: 1px;
+	background: var(--bg);
+}
+.tab[aria-selected="true"]::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 auto 0;
+	height: 2px;
+	background: var(--accent);
+}
+.tab:focus-visible {
+	outline-offset: -2px;
+}
+.tab-label {
+	flex: 1;
+	font-weight: 500;
+}
+/* What the tab is (a terminal or files), with the connection's dot on its corner. */
+.tab-kind {
+	position: relative;
+	display: grid;
+	flex: none;
+	color: var(--text-3);
+}
+.tab[aria-selected="true"] .tab-kind {
+	color: var(--text-2);
+}
+.tab-kind .dot {
+	position: absolute;
+	right: -3px;
+	bottom: -2px;
+	width: 7px;
+	height: 7px;
+	box-shadow: 0 0 0 2px var(--bg-sidebar);
+}
+.tab:hover .tab-kind .dot {
+	box-shadow: 0 0 0 2px var(--surface);
+}
+.tab[aria-selected="true"] .tab-kind .dot {
+	box-shadow: 0 0 0 2px var(--bg);
+}
+.tab-transfers {
+	display: grid;
+	flex: none;
+	color: var(--accent);
+	animation: pulse 1.2s ease-in-out infinite;
+}
+/* New output in a background tab */
+.tab-unread {
+	flex: none;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--accent);
+}
+.tab-close {
+	display: grid;
+	place-items: center;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--text-3);
+	opacity: 0;
+	transition:
+		opacity var(--t-fast) var(--ease),
+		background var(--t-fast) var(--ease);
+}
+.tab:hover .tab-close,
+.tab[aria-selected="true"] .tab-close,
+.tab-close:focus-visible {
+	opacity: 1;
+}
+.tab-close:hover {
+	background: var(--surface-3);
+	color: var(--text);
+}
+.tab-new {
+	align-self: center;
+	margin: 0 var(--s-2);
+	flex: none;
+}
+
+.workspace {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+
+/* --- Status bar --- */
+.statusbar {
+	display: flex;
+	align-items: center;
+	gap: var(--s-4);
+	height: var(--status-h);
+	padding: 0 var(--s-2) 0 var(--s-2);
+	border-top: 1px solid var(--border);
+	background: var(--bg-sidebar);
+	color: var(--text-2);
+	font-size: 12px;
+	white-space: nowrap;
+	flex: none;
+}
+.pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	height: 20px;
+	padding: 0 8px 0 7px;
+	border-radius: 10px;
+	background: var(--surface-2);
+	color: var(--text-2);
+	font-weight: 500;
+}
+.pill .dot {
+	width: 6px;
+	height: 6px;
+	box-shadow: none;
+}
+.pill[data-status="connected"] {
+	background: var(--ok-soft);
+	color: var(--ok);
+}
+.pill[data-status="connecting"],
+.pill[data-status="reconnecting"] {
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+.pill[data-status="error"] {
+	background: var(--err-soft);
+	color: var(--err);
+}
+.status-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.status-item.mono {
+	font-size: 11.5px;
+}
+.status-spacer {
+	flex: 1;
+}
+.status-button {
+	height: 20px;
+	padding: 0 7px;
+	border: 0;
+	border-radius: var(--r-sm);
+	background: var(--accent-soft);
+	color: var(--accent);
+	font-size: 12px;
+}
+a.status-button {
+	text-decoration: none;
+}
+.status-button:hover {
+	background: color-mix(in srgb, var(--accent-soft) 60%, var(--accent) 18%);
+}
+.status-actions {
+	display: flex;
+	gap: 2px;
+	margin-left: calc(-1 * var(--s-2));
+	padding-left: var(--s-2);
+	border-left: 1px solid var(--border);
+}
+.tabular {
+	font-variant-numeric: tabular-nums;
+}
+.bars {
+	display: inline-flex;
+	align-items: flex-end;
+	gap: 2px;
+	height: 11px;
+}
+.bars i {
+	width: 3px;
+	border-radius: 1px;
+	background: var(--surface-3);
+}
+.bars i:nth-child(1) {
+	height: 4px;
+}
+.bars i:nth-child(2) {
+	height: 7px;
+}
+.bars i:nth-child(3) {
+	height: 11px;
+}
+.bars[data-level="3"] i {
+	background: var(--ok);
+}
+.bars[data-level="2"] i:nth-child(-n + 2) {
+	background: var(--warn);
+}
+.bars[data-level="1"] i:nth-child(1) {
+	background: var(--err);
+}
+
+/* --- Empty state --- */
+.empty {
+	display: grid;
+	place-items: center;
+	height: 100%;
+	padding: var(--s-6);
+	overflow: auto;
+}
+.empty-inner {
+	display: grid;
+	justify-items: center;
+	gap: var(--s-2);
+	width: min(380px, 100%);
+	text-align: center;
+}
+.empty-inner h2 {
+	margin-top: var(--s-3);
+	font-size: 17px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.empty-inner p {
+	color: var(--text-2);
+	max-width: 300px;
+}
+.empty-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: var(--s-2);
+	margin-top: var(--s-3);
+}
+.shortcuts {
+	display: grid;
+	gap: 0;
+	width: 100%;
+	margin: var(--s-8) 0 0;
+	padding: 0;
+	list-style: none;
+	border-top: 1px solid var(--border);
+	color: var(--text-3);
+	font-size: 12px;
+}
+.shortcuts li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 34px;
+	border-bottom: 1px solid var(--border);
+}
+.keys {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+.keys .slash {
+	margin: 0 2px;
+}
+
+/* --- Identity dialog --- */
+.slots {
+	position: relative;
+	display: grid;
+	gap: var(--s-2);
+}
+.slot {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	min-height: 52px;
+	padding: var(--s-2) var(--s-3);
+	border: 1px dashed var(--border-strong);
+	border-radius: var(--r-md);
+	transition:
+		border-color var(--t) var(--ease),
+		background var(--t) var(--ease);
+}
+.slot[data-filled] {
+	border-style: solid;
+	border-color: var(--border);
+	background: var(--bg);
+}
+.slot-icon {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	border-radius: var(--r-sm);
+	background: var(--surface-2);
+	color: var(--text-3);
+}
+.slot[data-filled] .slot-icon {
+	background: var(--ok-soft);
+	color: var(--ok);
+}
+.slot-text {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+	margin-left: 2px;
+	line-height: 1.35;
+}
+.slot-text strong {
+	font-weight: 600;
+}
+.slot-text span {
+	color: var(--text-3);
+	font-size: 12px;
+}
+.slot-text span.mono {
+	font-size: 11.5px;
+	color: var(--text-2);
+}
+.slots-drop {
+	position: absolute;
+	inset: -4px;
+	display: grid;
+	place-items: center;
+	border: 1.5px dashed var(--accent);
+	border-radius: var(--r-md);
+	background: color-mix(in srgb, var(--surface) 88%, var(--accent));
+	color: var(--accent);
+	font-weight: 500;
+	pointer-events: none;
+}
+.passphrase-row {
+	display: flex;
+	gap: var(--s-2);
+}
+.checking {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	color: var(--text-2);
+}
+.fact-aside {
+	color: var(--text-3);
+	font-weight: 400;
+}
+.facts .fp {
+	display: block;
+	color: var(--text-2);
+	font-size: 11.5px;
+}
+.demo-links {
+	display: inline-flex;
+	gap: var(--s-2);
+}
+.link {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.link:hover {
+	color: var(--accent-hover);
+}
+.check {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--s-2);
+	cursor: pointer;
+}
+.check input {
+	width: 15px;
+	height: 15px;
+	margin: 2px 0 0;
+	accent-color: var(--err-strong);
+}
+.dialog-aside {
+	color: var(--text-3);
+	font-size: 12px;
+}
+
+/* --- Command palette --- */
+dialog.palette {
+	margin-top: 14vh;
+	border-radius: 12px;
+}
+.palette-input {
+	display: flex;
+	align-items: center;
+	gap: var(--s-3);
+	height: 48px;
+	padding: 0 var(--s-4);
+	border-bottom: 1px solid var(--border);
+	color: var(--text-3);
+	flex: none;
+}
+.palette-input input {
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	border: 0;
+	background: transparent;
+	color: var(--text);
+	font-size: 14px;
+}
+.palette-input input::placeholder {
+	color: var(--text-3);
+}
+.palette-input input:focus-visible {
+	outline: none;
+}
+.palette-list {
+	margin: 0;
+	padding: 6px;
+	list-style: none;
+	max-height: min(52vh, 420px);
+	overflow-y: auto;
+	scroll-padding: 32px 0 6px;
+}
+.palette-group {
+	padding: 10px 10px 4px;
+	color: var(--text-3);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.palette-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 36px;
+	padding: 0 10px;
+	border-radius: var(--r-sm);
+	cursor: default;
+}
+.palette-item[aria-selected="true"] {
+	background: var(--accent-soft);
+}
+.palette-icon {
+	display: grid;
+	color: var(--text-3);
+}
+.palette-item[aria-selected="true"] .palette-icon {
+	color: var(--accent);
+}
+.palette-title {
+	font-weight: 500;
+	flex: none;
+	max-width: 60%;
+}
+.palette-sub {
+	color: var(--text-3);
+	font-size: 11.5px;
+}
+.palette-right {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-left: auto;
+	padding-left: var(--s-2);
+}
+.palette-hint-text {
+	color: var(--text-3);
+	font-size: 11.5px;
+}
+.palette-empty {
+	padding: var(--s-6);
+	color: var(--text-3);
+	text-align: center;
+}
+.palette-foot {
+	display: flex;
+	gap: var(--s-4);
+	padding: var(--s-2) var(--s-4);
+	border-top: 1px solid var(--border);
+	color: var(--text-3);
+	font-size: 11.5px;
+	flex: none;
+}
+.palette-foot span {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}

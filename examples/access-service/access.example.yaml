@@ -1,0 +1,28 @@
+# The servers people may be offered, and who may open which. Copy to access.yaml and change it.
+servers:
+  - id: srv-0042          # what the relay sends back; defaults to the name
+    name: web-1
+    host: 10.20.0.14      # the address the relay dials; add "port: 2222" for another port than 22
+  - id: srv-0043
+    name: db-1
+    host: 10.20.0.15
+  - name: build-1
+    host: 10.20.1.7
+
+# The relay tells this service who signed in (their sign-in address), never their groups: a real service asks the
+# identity provider or a directory. Here they are written down.
+groups:
+  ops: [ada@example.com, grace@example.com]
+  developers: [linus@example.com]
+
+rules:
+  # Operations may open every server, from the office and VPN networks only.
+  - groups: [ops]
+    servers: ["*"]
+    from: [192.0.2.0/24, 2001:db8:5::/48]
+  # Developers may open the build server from anywhere.
+  - groups: [developers]
+    servers: [build-1]
+  # One person by name.
+  - users: [margaret@example.com]
+    servers: [db-1]

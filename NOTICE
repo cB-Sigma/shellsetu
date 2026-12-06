@@ -1,0 +1,65 @@
+ShellSetu
+Copyright 2026 The ShellSetu Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes or is built with the third-party material below. Each part stays
+under its own licence.
+
+
+Go modules with NOTICE files (Apache License 2.0)
+=================================================
+
+The server binary links these modules. Their NOTICE files read:
+
+AWS SDK for Go v2 (github.com/aws/aws-sdk-go-v2)
+    AWS SDK for Go
+    Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+    Copyright 2014-2015 Stripe, Inc.
+
+Smithy Go (github.com/aws/smithy-go)
+    Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+gRPC-Go (google.golang.org/grpc)
+    Copyright 2014 gRPC authors.
+
+The other Go modules are under the Apache License 2.0, MIT, BSD-2-Clause,
+BSD-3-Clause or ISC licences, which each module carries in its own source.
+
+
+Go standard library and runtime
+===============================
+
+The binaries, the WebAssembly SSH client (ssh.wasm) and its loader
+(wasm_exec.js, copied from the Go distribution at build time) contain code of
+the Go project.
+    Copyright 2009 The Go Authors.
+    Licensed under the BSD 3-Clause licence.
+    https://go.dev/LICENSE
+
+
+Command catalogue (web/src/suggest/catalogue.json)
+==================================================
+
+Most entries are data from the completion specs of Fig's autocomplete
+project (github.com/withfig/autocomplete, npm @withfig/autocomplete 2.692.3).
+    Copyright (c) 2021 Hercules Labs Inc. (Fig)
+    Licensed under the MIT licence. The full text is in the file's "notice"
+    field. web/scripts/catalogue.mjs generates the file.
+
+
+Web application dependencies
+============================
+
+The web application bundles these npm packages:
+
+Inter (@fontsource-variable/inter) and JetBrains Mono (@fontsource/jetbrains-mono)
+    Licensed under the SIL Open Font License 1.1, whose text ships in each
+    package.
+
+Lucide icons (lucide-react)
+    Licensed under the ISC licence. Parts are derived from Feather
+    (MIT licence).
+
+React, React DOM, scheduler, xterm.js (@xterm/xterm and its addons), aws4fetch
+    Licensed under the MIT licence.

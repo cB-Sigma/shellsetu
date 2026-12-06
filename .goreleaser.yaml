@@ -1,0 +1,58 @@
+# Release configuration for the command-line client (cmd/shellsetu). Releases are cut by pushing a v* tag; see
+# .github/workflows/release.yml, which also publishes the container image. Validate locally with `goreleaser check`
+# and try a build with `goreleaser release --snapshot --clean`.
+version: 2
+
+project_name: shellsetu
+
+builds:
+  - id: shellsetu
+    main: ./cmd/shellsetu
+    binary: shellsetu
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "^ci:"
+
+release:
+  draft: false
+  prerelease: auto

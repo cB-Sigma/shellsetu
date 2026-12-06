@@ -1,0 +1,371 @@
+/*
+ * Touch screens and the phone layout. The key bar (components/KeyBar.tsx) is styled for every layout, since it can be
+ * switched on anywhere. The phone layout is `.app[data-layout="mobile"]`, set by App.tsx from MOBILE_QUERY
+ * (lib/viewport.ts); its selectors start there, which also makes them outweigh the stylesheets loaded later with the
+ * terminal, the dialogs and the file browser. The desktop layout is not touched by anything here.
+ *
+ * --app-height, --app-top and --app-bottom are the visible part of the page (lib/viewport.ts): the on-screen keyboard
+ * and the browser's bars are outside it. They size the page wherever .app has data-viewport="visible". env(safe-area-inset-*) keeps clear of a notch and the home bar.
+ */
+
+/* --- Key bar: the keys a phone keyboard lacks, under the terminal --- */
+.pane[data-keybar] {
+	flex-direction: column;
+}
+.keybar {
+	display: flex;
+	flex: none;
+	gap: 4px;
+	padding: 4px max(4px, env(safe-area-inset-right)) 4px max(4px, env(safe-area-inset-left));
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	scrollbar-width: none;
+	border-top: 1px solid var(--border);
+	background: var(--bg-sidebar);
+}
+.keybar-key {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	min-width: 44px;
+	height: 44px;
+	padding: 0 10px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--r-sm);
+	background: var(--surface-2);
+	color: var(--text);
+	font: 500 14px/1 var(--font-mono);
+	touch-action: manipulation;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-tap-highlight-color: transparent;
+}
+.keybar-key:active {
+	background: var(--surface-3);
+}
+.keybar-key[aria-pressed="true"] {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+.keybar-modifier[data-latch="locked"] {
+	background: var(--accent);
+	color: var(--on-accent);
+}
+
+/* --- Touch screens in either layout: what shows on hover is always there --- */
+@media (hover: none) {
+	.host-more,
+	.tab-close {
+		opacity: 1;
+	}
+}
+
+/* --- The drawer: the sidebar over the page, from the left (components/Drawer.tsx) --- */
+dialog.drawer {
+	inset: var(--app-top, 0) auto auto 0;
+	width: min(320px, 88vw);
+	max-width: none;
+	height: var(--app-height, 100dvh);
+	max-height: none;
+	margin: 0;
+	padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+	border: 0;
+	border-right: 1px solid var(--border-strong);
+	background: var(--bg-sidebar);
+	color: var(--text);
+	box-shadow: var(--shadow-pop);
+}
+dialog.drawer[open] {
+	display: flex;
+	animation: drawer-in var(--t) var(--ease);
+}
+dialog.drawer::backdrop {
+	background: var(--scrim);
+	animation: fade-in var(--t) var(--ease);
+}
+@keyframes drawer-in {
+	from {
+		transform: translateX(-100%);
+	}
+}
+/* The whole sidebar scrolls in the drawer: a phone in landscape has no room for a list between fixed blocks. */
+dialog.drawer .sidebar {
+	flex: 1;
+	min-width: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	border-right: 0;
+}
+dialog.drawer .hosts {
+	flex: none;
+	overflow: visible;
+}
+dialog.drawer .brand {
+	height: 52px;
+	padding-right: 4px;
+}
+dialog.drawer .host-main {
+	height: 52px;
+}
+dialog.drawer .host-more {
+	position: static;
+	opacity: 1;
+	background: transparent;
+}
+dialog.drawer .section-head {
+	height: 44px;
+}
+dialog.drawer .connect-as {
+	max-width: calc(100vw - 16px);
+}
+dialog.drawer .keychain-entry {
+	min-height: 44px;
+}
+dialog.drawer .saved-main {
+	height: 44px;
+}
+
+/*
+ * --- The page as big as what is visible ---
+ * Wherever an on-screen keyboard can come up or the key bar is shown (App.tsx sets data-viewport): a touch screen in
+ * either layout (a tablet keeps the desktop layout), the phone layout, and the key bar switched on. The keyboard
+ * shrinks the terminal and the key bar stays on top of it, instead of both ending under it.
+ */
+.app[data-viewport="visible"] {
+	position: fixed;
+	inset: var(--app-top, 0) 0 auto 0;
+	height: var(--app-height, 100dvh);
+}
+
+/* --- Phone layout --- */
+:root:has(.app[data-layout="mobile"]) {
+	overscroll-behavior: none;
+}
+.app[data-layout="mobile"] {
+	--tabs-h: 44px;
+	--status-h: 44px;
+	grid-template-columns: minmax(0, 1fr);
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+	font-size: 14px;
+	-webkit-tap-highlight-color: transparent;
+}
+:root[data-keyboard] .app[data-layout="mobile"] {
+	padding-bottom: 0;
+}
+/* While the keyboard is up every row goes to the terminal: the status bar comes back with the keyboard gone. */
+:root[data-keyboard] .app[data-layout="mobile"] .statusbar {
+	display: none;
+}
+
+/* Touch targets: 44 px wherever a finger has to hit something. */
+.app[data-layout="mobile"] .icon-btn,
+.app[data-layout="mobile"] .icon-btn.small,
+dialog.drawer .icon-btn,
+dialog.drawer .icon-btn.small {
+	min-width: 44px;
+	min-height: 44px;
+}
+.app[data-layout="mobile"] .btn,
+.app[data-layout="mobile"] .btn.small,
+dialog.drawer .btn {
+	min-height: 44px;
+}
+.app[data-layout="mobile"] button,
+dialog.drawer button {
+	touch-action: manipulation;
+}
+/* 16 px text in fields: iOS zooms the page into any field with less. */
+.app[data-layout="mobile"] .input,
+dialog.drawer .input {
+	height: 44px;
+	font-size: 16px;
+}
+.app[data-layout="mobile"] textarea.input {
+	height: auto;
+}
+.app[data-layout="mobile"] .segmented label,
+.app[data-layout="mobile"] .login-options label {
+	display: inline-flex;
+	align-items: center;
+	min-height: 40px;
+}
+
+/* The top row: menu button, then the tabs, which scroll sideways. */
+.topbar {
+	display: flex;
+	align-items: stretch;
+	flex: none;
+	/* The line under it is not taken from the 44 px of its buttons. */
+	height: calc(var(--tabs-h) + 1px);
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-sidebar);
+}
+.topbar .drawer-toggle {
+	flex: none;
+	width: 48px;
+	height: 100%;
+	border-radius: 0;
+	border-right: 1px solid var(--border);
+}
+.topbar-title {
+	align-self: center;
+	padding: 0 var(--s-3);
+	font-weight: 600;
+}
+.topbar .tabs {
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	border-bottom: 0;
+}
+.app[data-layout="mobile"] .tablist {
+	flex: 1;
+	overscroll-behavior-x: contain;
+}
+.app[data-layout="mobile"] .tab {
+	min-width: 104px;
+	max-width: 180px;
+	padding-right: 0;
+}
+.app[data-layout="mobile"] .tab-close {
+	width: 44px;
+	height: 100%;
+	border-radius: 0;
+	opacity: 1;
+}
+.app[data-layout="mobile"] .tab-new {
+	margin: 0;
+	border-radius: 0;
+}
+
+/* The status bar keeps the state and the actions; the details are in the drawer and the palette. */
+.app[data-layout="mobile"] .statusbar {
+	gap: var(--s-2);
+	padding: 0 4px;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.app[data-layout="mobile"] .statusbar .status-item:not(.status-button) {
+	display: none;
+}
+.app[data-layout="mobile"] .status-actions {
+	margin-left: 0;
+	padding-left: 0;
+	border-left: 0;
+}
+
+.app[data-layout="mobile"] .term-mount {
+	inset: 6px 2px 4px 8px;
+}
+
+/* Dialogs are sheets: the full width, from the bottom of what is visible (above the keyboard). */
+.app[data-layout="mobile"] dialog.dialog {
+	inset: auto 0 var(--app-bottom, 0) 0;
+	width: 100%;
+	max-width: 100%;
+	max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 8px);
+	margin: 0;
+	padding-bottom: env(safe-area-inset-bottom);
+	border-width: 1px 0 0;
+	border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+.app[data-layout="mobile"] .dialog-head {
+	padding: var(--s-4) var(--s-4) 0;
+}
+.app[data-layout="mobile"] .dialog-body {
+	padding: var(--s-3) var(--s-4) var(--s-4);
+}
+.app[data-layout="mobile"] .dialog-foot {
+	flex-wrap: wrap;
+	padding: var(--s-2) var(--s-4);
+}
+.app[data-layout="mobile"] .setting {
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	padding: var(--s-2) 0;
+}
+/* The palette comes down from the top, where the field it opens on stays above the keyboard. */
+.app[data-layout="mobile"] dialog.palette {
+	inset: var(--app-top, 0) 0 auto 0;
+	padding-top: env(safe-area-inset-top);
+	padding-bottom: 0;
+	border-width: 0 0 1px;
+	border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+.app[data-layout="mobile"] .palette-item {
+	height: 44px;
+}
+.app[data-layout="mobile"] .palette-foot {
+	display: none;
+}
+/* A file shown or edited takes the whole visible height. */
+.app[data-layout="mobile"] dialog.viewer {
+	height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 8px);
+}
+
+/* Over the terminal: the find bar across the top, the password offer above the prompt, the list within the screen. */
+.app[data-layout="mobile"] .findbar {
+	left: var(--s-2);
+	right: var(--s-2);
+}
+.app[data-layout="mobile"] .findbar .input {
+	flex: 1;
+	width: auto;
+}
+.app[data-layout="mobile"] .assist-offer {
+	top: var(--s-2) !important;
+	left: var(--s-2) !important;
+	right: var(--s-2);
+	flex-wrap: wrap;
+}
+.app[data-layout="mobile"] .assist-offer kbd {
+	display: none;
+}
+.app[data-layout="mobile"] .assist-list {
+	max-width: calc(100% - 16px);
+}
+.app[data-layout="mobile"] .assist-item {
+	min-height: 40px;
+	align-items: center;
+}
+
+.app[data-layout="mobile"] .empty {
+	padding: var(--s-4);
+}
+.app[data-layout="mobile"] .overlay {
+	padding: var(--s-3);
+}
+.app[data-layout="mobile"] .toasts {
+	left: var(--s-3);
+	right: var(--s-3);
+	bottom: calc(var(--status-h) + var(--s-3) + env(safe-area-inset-bottom));
+}
+.app[data-layout="mobile"] .toast {
+	max-width: 100%;
+}
+
+/* The file browser's buttons stay on one row, which scrolls sideways when a phone has no room for all of them. */
+.app[data-layout="mobile"] .files-actions {
+	height: 52px;
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	scrollbar-width: none;
+}
+.app[data-layout="mobile"] .files-actions > * {
+	flex: none;
+}
+.app[data-layout="mobile"] .files-nav {
+	height: 52px;
+}
+.app[data-layout="mobile"] .places {
+	top: 50px;
+	max-height: calc(100% - 82px);
+}
+
+/* A phone on its side has few rows: while the keyboard is up, the tab row steps aside too. */
+@media (max-height: 500px) {
+	:root[data-keyboard] .app[data-layout="mobile"] .topbar {
+		display: none;
+	}
+}

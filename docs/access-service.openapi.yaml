@@ -1,0 +1,401 @@
+openapi: 3.0.3
+info:
+  title: ShellSetu access service
+  version: 1.6.0
+  description: |
+    The API the ShellSetu relay calls to learn which servers a signed-in person may open, whether one session may
+    open, and to report every session. Any system that implements these four operations can stand behind the relay.
+    `internal/devauth/accessservice.go` in this repository is a small stand-in that the tests run against, and
+    `examples/access-service` a reference implementation.
+
+    This document describes what the relay sends and expects today. Nothing here is planned behaviour; planned
+    additions are listed in `docs/ACCESS_SERVICE.md`.
+
+    Rules that hold for every operation:
+
+    - Only the relay calls the service, server to server. The browser never does, and the service never calls the
+      relay: what the service wants done (cut a session) is the answer to the relay's next heartbeat.
+    - Every request is a JSON `POST` carrying `Authorization: Bearer <token>`. The token is one of two kinds, and
+      the service chooses which it accepts; the relay is configured to match and never sends both. Either the
+      relay's own OAuth 2.0 client-credentials token: on `401` the relay fetches a new token and tries once more.
+      Or a static token the service and the relay both hold (since 1.1.0): the relay asks no token endpoint, and
+      on `401` it does not try again but treats the answer as "the service could not answer".
+    - The relay waits 10 seconds for an answer and does not follow redirects.
+    - Any `2xx` with a JSON body is an answer. A `403` or `409` whose body is `{"error": "<refusal code>"}` with one
+      of the refusal codes is a refusal about the person or the session. Every other status or body means "the
+      service could not answer", and the relay then allows nothing (it fails closed).
+    - The relay reads only the fields described here and ignores any others, so an implementation may add fields.
+    - A service must likewise ignore request fields it does not know: later versions add optional fields (1.2.0
+      added `certificateSerial` and `certificateFingerprint` to `openSession`, 1.3.0 `certificateVerified`, 1.4.0
+      `clientKind`, 1.5.0 `port`; 1.6.0 added no field: `port` in `openSession` may be one the person chose), and
+      the relay sends them without
+      asking which version the service was written against. A field that is optional is left out when there is
+      nothing to say; it is never sent empty or `null`.
+    - The service must believe the relay about one thing only: who signed in (`email`). The relay verified that
+      sign-in itself. Everything else is the service's own decision.
+servers:
+  - url: "{base}/api/v1/web-ssh"
+    description: |
+      The relay's ACCESS_API_URL setting is {base}; the path below it is fixed.
+    variables:
+      base:
+        default: https://access.example
+        description: The relay's ACCESS_API_URL setting, without a trailing slash.
+# Either one: the service chooses which it accepts.
+security:
+  - relayToken: []
+  - relayStaticToken: []
+paths:
+  /targets:
+    post:
+      operationId: listTargets
+      summary: The servers this person, on this device, may open a session to now
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Person" }
+      responses:
+        "200":
+          description: The servers, in the order the page should show them.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [targets]
+                properties:
+                  targets:
+                    type: array
+                    items: { $ref: "#/components/schemas/Target" }
+                  truncated:
+                    type: boolean
+                    description: More servers were allowed than this answer carries. Not read by the relay today.
+        "403": { $ref: "#/components/responses/Refused" }
+        default: { $ref: "#/components/responses/Unavailable" }
+  /authorize:
+    post:
+      operationId: authorize
+      summary: Whether this person, on this device, may open a session to one server, and where to dial
+      description: |
+        Asked each time a person opens a server, before the relay issues the single-use ticket for the WebSocket.
+        A "no" is a `200` with `allowed: false`, not an error status.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/Person"
+                - type: object
+                  required: [targetId]
+                  properties:
+                    targetId: { $ref: "#/components/schemas/TargetId" }
+      responses:
+        "200":
+          description: The decision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [allowed]
+                properties:
+                  allowed:
+                    type: boolean
+                  reason:
+                    type: string
+                    nullable: true
+                    description: |
+                      Set when `allowed` is false. `UNAVAILABLE` means the service cannot decide now and the relay
+                      treats it as "could not answer". Any other value is a refusal; the page has a sentence for
+                      each refusal code and a general one for a value it does not know.
+                    example: NOT_REACHABLE
+                  host:
+                    type: string
+                    nullable: true
+                    description: Required when `allowed` is true. The address the relay dials.
+                  port:
+                    type: integer
+                    nullable: true
+                    description: |
+                      Optional, since 1.5.0. The port the relay dials `host` on; absent, `null` or 0 is 22 (what a
+                      service before 1.5.0 means). One outside 1 to 65535 is not an answer: the relay treats it as
+                      "could not answer" and opens nothing. This is the port dialled, whatever `targets` said; the
+                      relay tells the page and the command-line client this port with the session's ticket, and they
+                      show it and keep the server's host key by it. Whatever the port, the relay carries only SSH: a port
+                      that does not answer as an SSH server is closed (WebSocket code 4007) before anything but the
+                      client's identification line reaches it.
+                    example: 2222
+                  name:
+                    type: string
+                    nullable: true
+                    description: The server's name, when allowed.
+        default: { $ref: "#/components/responses/Unavailable" }
+  /sessions:
+    post:
+      operationId: openSession
+      summary: Record a session the relay is about to carry
+      description: |
+        Sent after a positive `authorize`, once the server's port has answered and before any byte is carried. The
+        service should decide again rather than trust that the relay asked.
+
+        - Refused (`403`/`409` with a refusal code): the relay closes the session with WebSocket code 4004 and
+          carries nothing.
+        - No answer: the relay closes it with 4005.
+        - Answered with a `state` other than `OPEN`, or a `host` that is not the address the relay dialled: the
+          relay closes it with 4004 and reports it closed in a heartbeat.
+
+        Reporting the same `sessionId` again with the same person, device and target must change nothing.
+
+        Since 1.2.0 the request may name the OpenSSH user certificate the session logs in with
+        (`certificateSerial`, `certificateFingerprint`), so that the session can be matched to the server's own
+        login and audit records. Both are optional and both are claims: the browser told the relay, and the relay,
+        which cannot see inside the SSH connection, passes them on. Since 1.3.0 `certificateVerified: true` is added
+        when the relay itself issued that certificate to this person. Since 1.4.0 `clientKind` says that the session
+        was opened by the command-line client or its MCP server rather than the page. See `docs/ACCESS_SERVICE.md`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/Person"
+                - type: object
+                  required: [sessionId, targetId, relayInstance]
+                  properties:
+                    sessionId: { $ref: "#/components/schemas/SessionId" }
+                    targetId: { $ref: "#/components/schemas/TargetId" }
+                    relayInstance: { $ref: "#/components/schemas/RelayInstance" }
+                    certificateSerial:
+                      type: string
+                      pattern: "^(0|[1-9][0-9]{0,19})$"
+                      description: |
+                        Optional, since 1.2.0. The serial number of the OpenSSH user certificate the session logs
+                        in with, in canonical decimal: "0", or 1 to 20 digits without a leading zero, and as an
+                        unsigned 64-bit number at most 18446744073709551615. One form only ("007" is never sent),
+                        so it can be compared as text with the serial in a server's log. Absent when the session
+                        logs in with a password or a key without a certificate.
+
+                        A claim from the browser, relayed by the relay: the relay checks its shape and that it was
+                        given with the session's ticket, and cannot check it against the SSH connection. A service
+                        that does not know this field must ignore it.
+                      example: "4242"
+                    certificateFingerprint:
+                      type: string
+                      pattern: "^SHA256:[A-Za-z0-9+/]{43}$"
+                      description: |
+                        Optional, since 1.2.0. The fingerprint of that certificate's public key as OpenSSH prints
+                        it (`ssh-keygen -l`, and sshd's log at login): `SHA256:` followed by the 43 characters of
+                        the unpadded base64 of the SHA-256 of the key. Absent like `certificateSerial`.
+
+                        A claim from the browser, relayed by the relay, like `certificateSerial`. A service that
+                        does not know this field must ignore it.
+                      example: SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE
+                    certificateVerified:
+                      type: boolean
+                      enum: [true]
+                      description: |
+                        Optional, since 1.3.0. Set only when this relay issued that certificate to this person:
+                        the relay signed it (POST /api/v1/certificates of the relay) for the same signed-in person,
+                        its serial and fingerprint are the two fields above, and it was still valid when the
+                        session's ticket was asked for. Absent means unknown, not forged: the certificate may have
+                        been issued by another relay instance, before this relay process started, by the browser
+                        signing with Vault directly, or be the person's own; it is never sent as `false`.
+
+                        It says the certificate exists and is this person's. That the session logs in with it is
+                        still the browser's word, as for the two fields above. A service that does not know this
+                        field must ignore it.
+                      example: true
+                    clientKind:
+                      type: string
+                      enum: [cli, agent]
+                      description: |
+                        Optional, since 1.4.0. The kind of client that opened the session, as the client said when
+                        it asked the relay for the session's ticket: `cli` for the command-line client on the
+                        person's own machine, `agent` for its MCP server acting on behalf of an AI agent. Absent for
+                        the page in a browser: it is never sent as `browser`, empty or `null`, so a request about a
+                        browser's session is what a 1.3.0 service was sent.
+
+                        A claim from the client, relayed by the relay: the relay checks it is one of the kinds and
+                        binds it to the single-use ticket, and cannot check what the program really is. Use it to
+                        label the record, not to decide who the person is. A service that does not know this field,
+                        or a value of it, must ignore it.
+                      example: agent
+                    port:
+                      type: integer
+                      minimum: 1
+                      maximum: 65535
+                      description: |
+                        Optional, since 1.5.0. The port the relay dialled, when it is not 22 (the `port` of the
+                        `authorize` answer, of a server listed with SSH_TARGETS, or, since 1.6.0, a port the person
+                        chose for the server, which may be one the service did not name). A service must refuse here
+                        (403 NOT_REACHABLE) a session whose host and this port are another of its servers, and may
+                        refuse any port that is not its own. Absent for port 22: it is never
+                        sent as 22, 0 or `null`, so a request about a session on port 22 is what a 1.4.0 service was
+                        sent. A service that does not know this field must ignore it.
+                      example: 2222
+      responses:
+        "201":
+          description: Recorded (any 2xx is accepted).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, host]
+                properties:
+                  sessionId: { $ref: "#/components/schemas/SessionId" }
+                  state:
+                    type: string
+                    description: Must be `OPEN` for the relay to carry the session.
+                    example: OPEN
+                  host:
+                    type: string
+                    description: Where the service allows this session to connect. Must equal the address dialled.
+                  port:
+                    type: integer
+                    description: |
+                      Optional, since 1.5.0. The port the service allows this session on. When present (and not 0)
+                      it must equal the port dialled (22 when the request has no `port`), or the session is treated
+                      as refused, as for a `host` that differs, except for a session on a port the person chose
+                      for the server, where the relay does not hold this port against it. Absent says nothing about
+                      the port.
+                  name: { type: string }
+                  startedAt: { type: string, format: date-time }
+        "403": { $ref: "#/components/responses/Refused" }
+        "409": { $ref: "#/components/responses/Refused" }
+        default: { $ref: "#/components/responses/Unavailable" }
+  /sessions/heartbeat:
+    post:
+      operationId: heartbeat
+      summary: One relay instance reports its open and ended sessions and learns which to cut
+      description: |
+        Sent every 20 seconds by each relay instance, and once more at shutdown. A relay with more than 500 open or
+        500 ended sessions sends several requests.
+
+        - An ended session is reported in every heartbeat until one is answered, so the service must accept the
+          same close twice and keep the first.
+        - Every `sessionId` in `disconnect` is closed by the relay with code 4004 within one heartbeat. List there:
+          sessions someone asked to cut, sessions whose access no longer holds, and any session reported open that
+          the service does not hold as this instance's open session.
+        - If no heartbeat is answered for 2 minutes, the relay closes all its recorded sessions with code 4005. A
+          service should likewise treat sessions no relay has reported for that long as ended.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [relayInstance, open, closed]
+              properties:
+                relayInstance: { $ref: "#/components/schemas/RelayInstance" }
+                open:
+                  type: array
+                  maxItems: 500
+                  items: { $ref: "#/components/schemas/SessionId" }
+                closed:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    required: [sessionId, reason, bytesToServer, bytesToBrowser]
+                    properties:
+                      sessionId: { $ref: "#/components/schemas/SessionId" }
+                      reason:
+                        type: string
+                        enum: [CLIENT_CLOSED, SERVER_CLOSED, DISCONNECTED, TIMEOUT, RELAY_SHUTDOWN, ERROR]
+                      bytesToServer: { type: integer, format: int64, minimum: 0 }
+                      bytesToBrowser: { type: integer, format: int64, minimum: 0 }
+      responses:
+        "200":
+          description: The sessions to cut now.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  disconnect:
+                    type: array
+                    items: { $ref: "#/components/schemas/SessionId" }
+        default: { $ref: "#/components/responses/Unavailable" }
+components:
+  securitySchemes:
+    relayToken:
+      type: oauth2
+      description: |
+        The relay's own token, from the client-credentials grant with ACCESS_API_CLIENT_ID,
+        ACCESS_API_CLIENT_SECRET and ACCESS_API_SCOPE at ACCESS_API_TOKEN_URL (default: the sign-in issuer's token
+        endpoint). The service decides what the token must carry, for example an app role such as
+        `Ssh.Relay`. On `401` the relay fetches a new token and tries once more.
+      flows:
+        clientCredentials:
+          tokenUrl: https://issuer.example/oauth2/token
+          scopes: {}
+    relayStaticToken:
+      type: http
+      scheme: bearer
+      description: |
+        A static token the service issued to the relay (the relay's ACCESS_API_TOKEN setting), sent unchanged on
+        every request. The service compares it with the one it holds and answers `401` to any other. The relay
+        asks no token endpoint and does not retry a `401`. Since 1.1.0; a service that accepts only OAuth 2.0
+        tokens needs no change.
+  schemas:
+    Person:
+      type: object
+      required: [email, clientAddress]
+      properties:
+        email:
+          type: string
+          maxLength: 320
+          description: Who signed in, the value of the relay's user claim (OIDC_USER_CLAIM). Verified by the relay.
+        clientAddress:
+          type: string
+          maxLength: 45
+          pattern: "^[0-9a-fA-F:.]+$"
+          description: |
+            The IP address the browser connected from (behind a trusted proxy, the last X-Forwarded-For entry). A
+            service can use it to tie the request to a device, for example by looking it up in a mesh such as NetBird.
+    Target:
+      type: object
+      required: [id, name, host]
+      properties:
+        id: { $ref: "#/components/schemas/TargetId" }
+        name: { type: string, description: Shown to the person. }
+        host: { type: string, description: The address the relay would dial. }
+        port:
+          type: integer
+          description: |
+            Optional, since 1.5.0. The port the relay would dial `host` on; absent or 0 is 22. A server given a port
+            outside 1 to 65535 is left out of the list (the relay logs it). The page shows `host:port` when it is not
+            22. The mesh discovery sources (NetBird, Tailscale) have no port: their servers are on 22.
+    TargetId:
+      type: string
+      maxLength: 128
+      description: Chosen by the service, opaque to the relay, sent back unchanged in `authorize` and `sessions`.
+    SessionId:
+      type: string
+      format: uuid
+      description: Made by the relay, lower case.
+    RelayInstance:
+      type: string
+      maxLength: 128
+      pattern: "^[A-Za-z0-9._:-]+$"
+      description: Names one relay process (RELAY_INSTANCE, default the host name).
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: |
+            Refusal codes: `DEVICE_UNKNOWN`, `IDENTITY_MISMATCH`, `NOT_REACHABLE`, `NOT_A_SERVER`,
+            `SESSION_CONFLICT`. Anything else is read as "could not answer".
+  responses:
+    Refused:
+      description: The service says no about this person or session.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: IDENTITY_MISMATCH }
+    Unavailable:
+      description: Any other answer. The relay treats it as "the access service can't be reached" and allows nothing.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

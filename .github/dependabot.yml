@@ -1,0 +1,35 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/", "/examples/access-service"]
+    schedule:
+      interval: weekly
+    groups:
+      cloud-sdks:
+        patterns: ["github.com/aws/*", "cloud.google.com/*", "google.golang.org/*", "github.com/Azure/*", "github.com/AzureAD/*"]
+      golang-x:
+        patterns: ["golang.org/x/*"]
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      xterm:
+        patterns: ["@xterm/*"]
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+      lint-and-build:
+        dependency-type: development
+  - package-ecosystem: npm
+    directory: /contrib/backstage-plugin-shellsetu
+    schedule:
+      interval: weekly
+    groups:
+      backstage:
+        patterns: ["@backstage/*"]
+      lint-and-build:
+        dependency-type: development
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
