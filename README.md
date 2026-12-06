@@ -13,7 +13,7 @@
 </p>
 <p align="center"><b>SSH in a browser tab, nothing to install.</b> Sign in, pick a server, get a shell.</p>
 
-<p align="center">▶ <a href="https://github.com/cb-sigma/shellsetu/releases/download/demo-media/shellsetu-demo.mp4">Watch the 4-minute demo</a> · ▶ <a href="https://github.com/cb-sigma/shellsetu/releases/download/demo-media/shellsetu-access-demo.mp4">Backstage as the access service (2 min)</a></p>
+<p align="center">▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-demo.mp4">Watch the 4-minute demo</a> · ▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-access-demo.mp4">Backstage as the access service (2 min)</a></p>
 
 ShellSetu is a self-hosted SSH client for the browser: pick a server, get a shell, browse and transfer its files. The
 SSH client is Go compiled to WebAssembly and runs **in the page**, so the session is encrypted end to end between the
