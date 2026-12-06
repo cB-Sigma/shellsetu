@@ -20,6 +20,13 @@ updates:
         patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
       lint-and-build:
         dependency-type: development
+    ignore:
+      # typescript-eslint supports TypeScript below 6.1 only.
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
+      # CI and engines run Node 24.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /contrib/backstage-plugin-shellsetu
     schedule:
@@ -29,6 +36,29 @@ updates:
         patterns: ["@backstage/*"]
       lint-and-build:
         dependency-type: development
+    ignore:
+      # These follow Backstage: its packages are typed against React 18, React Router 6 and Express 4, and its CLI and
+      # test utilities pin jsdom 27 and better-sqlite3 12. Move them when Backstage does.
+      - dependency-name: react
+        update-types: ["version-update:semver-major"]
+      - dependency-name: react-dom
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react-dom"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: react-router-dom
+        update-types: ["version-update:semver-major"]
+      - dependency-name: express
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/express"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: jsdom
+        update-types: ["version-update:semver-major"]
+      - dependency-name: better-sqlite3
+        update-types: ["version-update:semver-major"]
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
