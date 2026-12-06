@@ -60,8 +60,12 @@ async function attach(target) {
 	const pending = new Map();
 	socket.onmessage = message => {
 		const data = JSON.parse(message.data);
-		pending.get(data.id)?.(data);
+		// Only answers to our own numbered commands: events carry no id, and nothing else picks the callback.
+		if (!Number.isInteger(data.id)) return;
+		const settle = pending.get(data.id);
+		if (typeof settle !== "function") return;
 		pending.delete(data.id);
+		settle(data);
 	};
 	const send = (method, params = {}) =>
 		new Promise((resolve, reject) => {

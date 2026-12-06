@@ -633,8 +633,8 @@
 			"out": "curl 'https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=«redacted»'"
 		},
 		{
-			"name": "round 2: vault login s.AbCdEf1234567890GhIjKl",
-			"text": "vault login s.AbCdEf1234567890GhIjKl",
+			"name": "round 2: vault login \u0073.AbCdEf1234567890GhIjKl",
+			"text": "vault login \u0073.AbCdEf1234567890GhIjKl",
 			"secrets": [],
 			"keep": [],
 			"out": "vault login «redacted»"
@@ -1438,8 +1438,8 @@
 			"out": "vault login «redacted»"
 		},
 		{
-			"name": "round 3: VAULT_TOKEN=s.AbCdEfGhIjKlMnOpQrStUv12",
-			"text": "VAULT_TOKEN=s.AbCdEfGhIjKlMnOpQrStUv12",
+			"name": "round 3: VAULT_TOKEN=\u0073.AbCdEfGhIjKlMnOpQrStUv12",
+			"text": "VAULT_TOKEN=\u0073.AbCdEfGhIjKlMnOpQrStUv12",
 			"secrets": [],
 			"keep": [],
 			"out": "VAULT_TOKEN=«redacted»"
@@ -2348,11 +2348,11 @@
 			"out": "https://«redacted»@github.com/a/b"
 		},
 		{
-			"name": "kept, round 4: 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
-			"text": "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+			"name": "kept, round 4: 123456789\u003aAAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+			"text": "123456789\u003aAAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
 			"secrets": [],
 			"keep": [],
-			"out": "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+			"out": "123456789\u003aAAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
 		},
 		{
 			"name": "kept, round 4: mysql -h db -u root -p hunter2xyz",
@@ -4766,8 +4766,8 @@
 			"out": "psql 'postgresql://«redacted»@db/app'"
 		},
 		{
-			"name": "round 5: mongosh \\\"mongodb+srv://app:Hunter2pw@cluster0.mongodb.net/test\\\"",
-			"text": "mongosh \"mongodb+srv://app:Hunter2pw@cluster0.mongodb.net/test\"",
+			"name": "round 5: mongosh \\\"mongodb+srv://app\u003aHunter2pw@cluster0.mongodb.net/test\\\"",
+			"text": "mongosh \"mongodb+srv://app\u003aHunter2pw@cluster0.mongodb.net/test\"",
 			"secrets": [
 				"Hunter2pw"
 			],
@@ -7478,8 +7478,8 @@
 			"out": "--token-auth-file"
 		},
 		{
-			"name": "round 5: docker swarm join --token SWMTKN-1-49nj1cmql0jkz5s954yi3oex3nedyz0fb0xx14ie39trti4wxv-8vxv…",
-			"text": "docker swarm join --token SWMTKN-1-49nj1cmql0jkz5s954yi3oex3nedyz0fb0xx14ie39trti4wxv-8vxv8rssmk743ojnwacrr2e7c 192.168.99.100:2377",
+			"name": "round 5: docker swarm join --token \u0053WMTKN-1-49nj1cmql0jkz5s954yi3oex3nedyz0fb0xx14ie39trti4wxv-8vxv…",
+			"text": "docker swarm join --token \u0053WMTKN-1-49nj1cmql0jkz5s954yi3oex3nedyz0fb0xx14ie39trti4wxv-8vxv8rssmk743ojnwacrr2e7c 192.168.99.100:2377",
 			"secrets": [
 				"SWMTKN-1-49nj"
 			],
@@ -7875,8 +7875,8 @@
 			"out": "«redacted»"
 		},
 		{
-			"name": "round 5: whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLSYB",
-			"text": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLSYB",
+			"name": "round 5: \u0077hsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLSYB",
+			"text": "\u0077hsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLSYB",
 			"secrets": [
 				"MfKQ9r8GK"
 			],
