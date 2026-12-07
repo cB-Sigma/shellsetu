@@ -169,6 +169,52 @@ same serial with the signed-in person (see [Logs and SIEM](../integrations/logs-
 **3. Configuration management.** Create accounts with the tool that already manages your servers (Ansible, Puppet,
 Chef, Salt, cloud-init), from the same list of people your identity provider has.
 
+## Make ShellSetu the only way in
+
+Your platform (Backstage, your access service) and your network (NetBird, Tailscale) decide every session that goes
+**through ShellSetu**. They are not a lock on the server. A certificate, once signed, works with any SSH client on every
+server that trusts the CA, until it expires, from any machine that can reach port 22. The key is made in the person's
+own tab or CLI process, so a determined person can copy it out. Close that side door with either of these, and
+preferably both:
+
+**1. Only the relay reaches port 22.** People's devices never get a direct route to SSH.
+
+=== "Firewall"
+
+    ```sh
+    # on each server (nftables shown; the same idea in iptables, security groups or your firewall)
+    nft add rule inet filter input tcp dport 22 ip saddr != 10.42.0.7 drop    # 10.42.0.7: the relay's address
+    ```
+
+=== "NetBird"
+
+    A policy that reaches your server groups on TCP 22 with **only the relay's group** as its source, and no policy
+    giving people's groups port 22 on those servers.
+
+=== "Tailscale"
+
+    ```jsonc
+    {"src": ["tag:shellsetu-relay"], "dst": ["tag:prod"], "ip": ["tcp:22"]}
+    // and no grant giving people's devices tcp:22 on tag:prod
+    ```
+
+**2. Bind every certificate to the relay.** Put the relay's egress address in the certificate's `source-address`
+critical option, so servers accept it only from there:
+
+| Issuer | How |
+| --- | --- |
+| Vault, OpenBao | on the SSH role: `default_critical_options={"source-address":"<relay egress IP>"}` and `allowed_critical_options="source-address"` |
+| Built-in CA | `LOCAL_CA_SOURCE_ADDRESS=<relay egress IP>` |
+| step-ca | a provisioner template that sets the `source-address` critical option |
+
+!!! warning "Keep a way back in"
+    Before you shut port 22 to everything but the relay, keep a break-glass path you have tested: the cloud provider's
+    serial console, an out-of-band network, or one administrators' address allowed alongside the relay.
+
+With either in place, taking someone out of a team in your platform, or out of a group in your network, really ends
+their access: new connections are refused, and the session they have open is cut at the next check. Keep certificate
+lifetimes short as well, so anything that does leak expires soon.
+
 ## Offboarding
 
 Disable the person in your identity provider. Then:

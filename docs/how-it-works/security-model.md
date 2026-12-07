@@ -77,7 +77,8 @@ Some things the relay is told, it cannot check, and it says so:
   decide which accounts it opens.
 - **Revoking a certificate.** Certificates are short-lived instead. A certificate, once signed, works off the relay,
   with any SSH client, on every server that trusts the CA. The access service and mesh checks cover sessions through
-  the relay only.
+  the relay only: to make them binding, let only the relay reach port 22 or bind certificates to the relay's address
+  (see [Make ShellSetu the only way in](../getting-started/prepare-your-servers.md#make-shellsetu-the-only-way-in)).
 - **Recording session content.** The relay cannot see it. Use the server's own audit (auditd) for that; see
   [Logs and SIEM](../integrations/logs-siem.md).
 - **The security of your identity provider, CA, access service and SSH servers.**
