@@ -38,6 +38,10 @@ operator.
 
 ## Servers and access
 
+- [ ] **ShellSetu is the only way in:** port 22 on your servers accepts only the relay, or every certificate carries
+      the relay's address in `source-address`. Otherwise access removed in your platform or network does not stop a
+      certificate used directly. See [Make ShellSetu the only way in](prepare-your-servers.md#make-shellsetu-the-only-way-in).
+
 - [ ] Every server's sshd **trusts only the CA it should** (`TrustedUserCAKeys`), and its principals map to the
       accounts you intend.
 - [ ] **`SSH_ALLOWED_NETWORKS` is unset**, or names only networks that hold no server you rely on the access service
