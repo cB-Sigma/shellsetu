@@ -34,6 +34,15 @@ jobs:
         run: pip install -r docs/requirements.txt
       - name: Build the site
         run: mkdocs build --strict
+      # The demo videos live on the demo-media branch (check-files keeps video out of main); serve them from the site
+      # so the home page can play them in place.
+      - name: Add the demo videos
+        run: |
+          git fetch --depth 1 origin demo-media
+          mkdir -p site/media/video
+          for f in shellsetu-demo.mp4 shellsetu-demo.vtt shellsetu-access-demo.mp4 shellsetu-access-demo.vtt; do
+            git show "FETCH_HEAD:$f" > "site/media/video/$f"
+          done
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

@@ -14,7 +14,7 @@
 </p>
 <p align="center"><b>No new vendor, no per-seat licence, nothing to install.</b> Just the identity provider, Vault, network and logs you already have, working together.</p>
 
-<p align="center">▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-demo.mp4">Watch the 2-minute demo</a> · ▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-access-demo.mp4">Your platform decides access, shown with Backstage (1 min)</a></p>
+<p align="center">▶ <a href="https://cb-sigma.github.io/shellsetu/#watch-the-demo">Watch the 2-minute demo</a> · ▶ <a href="https://cb-sigma.github.io/shellsetu/#watch-the-demo">Your platform decides access, shown with Backstage (1 min)</a></p>
 
 Giving people a shell on a server usually means VPN clients, SSH keys copied onto laptops, a spreadsheet of who has
 access, and often a paid access product on top. You already own the pieces: an identity provider, almost certainly
