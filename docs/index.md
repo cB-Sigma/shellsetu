@@ -12,7 +12,7 @@ network, your platform and your logs.**
 
 ## Watch the demo
 
-<video controls preload="metadata" width="100%" poster="media/shellsetu-tour.webp">
+<video controls playsinline preload="metadata" width="100%" poster="media/shellsetu-tour.webp">
   <source src="media/video/shellsetu-demo.mp4" type="video/mp4">
   <track kind="captions" src="media/video/shellsetu-demo.vtt" srclang="en" label="English" default>
   <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-demo.mp4">Watch the 2-minute demo</a>
@@ -20,7 +20,7 @@ network, your platform and your logs.**
 
 **Your platform decides access, shown with Backstage** (1 min)
 
-<video controls preload="metadata" width="100%">
+<video controls playsinline preload="metadata" width="100%" poster="media/backstage-catalog-servers.webp">
   <source src="media/video/shellsetu-access-demo.mp4" type="video/mp4">
   <track kind="captions" src="media/video/shellsetu-access-demo.vtt" srclang="en" label="English">
   <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-access-demo.mp4">Watch it on GitHub</a>
