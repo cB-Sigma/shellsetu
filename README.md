@@ -1,6 +1,6 @@
 # ShellSetu
 
-**SSH in a browser tab, nothing to install, wired into what you already run: your identity provider, your SSH CA, your mesh, your catalog and your SIEM.**
+**Free, self-hosted SSH in a browser tab, wired into what you already run: your identity provider, your Vault, your network, your platform and your logs.**
 
 [![CI](https://github.com/cb-sigma/shellsetu/actions/workflows/ci.yml/badge.svg)](https://github.com/cb-sigma/shellsetu/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/cb-sigma/shellsetu)](https://goreportcard.com/report/github.com/cb-sigma/shellsetu)
@@ -8,16 +8,20 @@
 [![License](https://img.shields.io/github/license/cb-sigma/shellsetu)](LICENSE)
 
 <p align="center">
-  <img src="docs/media/shellsetu-connect.gif" width="800"
-       alt="ShellSetu in a browser tab: Connect as… on web-1 with the certificate from sign-in, the host key check, then a shell running hostname, whoami and ls">
+  <img src="docs/media/shellsetu-tour.webp" width="800"
+       alt="A 40-second tour: sign in with your identity provider, Vault signs a short-lived certificate, SSH in a browser tab, the network decides who reaches what, your platform (here Backstage) decides who gets which server, and every session lands in your logs">
 </p>
-<p align="center"><b>SSH in a browser tab, nothing to install.</b> Sign in, pick a server, get a shell.</p>
+<p align="center"><b>No new vendor, no per-seat licence, nothing to install.</b> Just the identity provider, Vault, network and logs you already have, working together.</p>
 
-<p align="center">▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-demo.mp4">Watch the 4-minute demo</a> · ▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-access-demo.mp4">Backstage as the access service (2 min)</a></p>
+<p align="center">▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-demo.mp4">Watch the 2-minute demo</a> · ▶ <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-access-demo.mp4">Your platform decides access, shown with Backstage (1 min)</a></p>
 
-ShellSetu is a self-hosted SSH client for the browser: pick a server, get a shell, browse and transfer its files. The
-SSH client is Go compiled to WebAssembly and runs **in the page**, so the session is encrypted end to end between the
-tab and your server. The small Go relay beside it only copies bytes, and only to servers an administrator named.
+Giving people a shell on a server usually means VPN clients, SSH keys copied onto laptops, a spreadsheet of who has
+access, and often a paid access product on top. You already own the pieces: an identity provider, almost certainly
+Vault, and probably an internal network. ShellSetu connects them and gives your team SSH in a browser tab. It is free
+(Apache-2.0) and you host it yourself.
+
+The SSH client is Go compiled to WebAssembly and runs **in the page**, so the session is encrypted end to end between
+the tab and your server. The small Go relay beside it only copies bytes, and only to servers your systems allow.
 
 ## Integrations
 
@@ -29,7 +33,7 @@ Each one is optional; none needs a ShellSetu agent on your servers. For certific
 | **Sign-in**: Entra ID, Okta, Keycloak or another OpenID Connect provider | signs people in (authorization code with PKCE, a public client); the relay verifies every token itself |
 | **SSH CA**: Vault, OpenBao, step-ca, or its own CA key (optionally in AWS KMS, Google Cloud KMS or Azure Key Vault, which are experimental) | has a short-lived certificate signed for a key made in the tab: nothing to import, nothing to hand out |
 | **Mesh network**: NetBird or Tailscale | can veto any session: the person's device must be allowed to reach the server, and access removed there ends running sessions at the next recheck; can also list the servers from groups or tags |
-| **Access service**: Backstage ([plugins](contrib/backstage-plugin-shellsetu)), or any service implementing [the access service API](docs/ACCESS_SERVICE.md) | lists each person's servers, authorizes every session, keeps the session record and cuts sessions it withdraws |
+| **Your platform**: whatever already knows who owns which server: Backstage ([plugins](contrib/backstage-plugin-shellsetu)), a service catalog or an in-house portal, through one small [access service API](docs/ACCESS_SERVICE.md) | lists each person's servers, authorizes every session, keeps the session record and cuts sessions it withdraws |
 | **Keychain**: Vault KV version 2 | keeps each person's own keys and passwords in their own folder, never in the browser |
 | **Logs and SIEM**: Loki and Grafana, Kibana, Splunk, any webhook receiver | the certificate serial is in the relay's audit log ([docs/LOGS.md](docs/LOGS.md)) and in sshd's log, so one search finds the whole session; a "Show logs" link opens your Grafana/Loki, Kibana or Splunk at that serial; signed session events go to any receiver ([docs/WEBHOOKS.md](docs/WEBHOOKS.md)) |
 
@@ -56,8 +60,9 @@ self-hosted NetBird, Backstage, auditd, Loki and Grafana.
     <td><img src="docs/media/netbird-revoked.webp" width="560" alt="A web-1 terminal tab from the demo with the banner Access ended: the NetBird policy was turned off and the relay ended the session"></td>
   </tr>
   <tr>
-    <td><b>Uses your catalog.</b><br>Backstage as the access service: servers, who may open them, and live sessions
-      from the catalog. Or any service implementing <a href="docs/ACCESS_SERVICE.md">the access service API</a>.</td>
+    <td><b>Uses your platform.</b><br>Whatever already knows who owns which server decides who may open it, through
+      one small <a href="docs/ACCESS_SERVICE.md">access service API</a>. Here it is Backstage: servers, who may open
+      them, and live sessions from the catalog.</td>
     <td><img src="docs/media/backstage-ssh-access-live.webp" width="560" alt="pay-1's SSH access tab in Backstage: who may open it through team-payments, and Ada's live session with its certificate serial"></td>
   </tr>
   <tr>

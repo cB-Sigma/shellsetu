@@ -7,6 +7,16 @@ Guidance for AI coding agents (Codex, Claude Code, Cursor) and people working in
 `README.md` and `docs/GUIDE.md`, then `cmd/server/main.go` (startup order), `internal/http/router.go` (routes), `internal/http/relay.go`,
 `web/src/ssh/api.ts` (the contract with the SSH client) and `web/src/App.tsx`.
 
+## Positioning
+
+How ShellSetu is presented in the README, docs, demos, images and posts. **Free, self-hosted SSH in a browser tab that
+plugs into what a company already runs**: their identity provider for sign-in, their Vault (or OpenBao, step-ca) for
+short-lived certificates, their network (Tailscale, NetBird) and their platform (Backstage, a catalog or an in-house
+portal, through the access service API) for who reaches which server, and their logs and SIEM for every session. No
+new vendor, no per-seat licence, nothing to install on laptops, nothing but a trusted CA on servers. Name products as
+examples of "the one you already have", never as the only choice. Ports, typed commands, file transfer, the keychain
+and storage details are supporting features: they do not lead.
+
 ## Rules
 
 - Startup must never depend on the environment: a new deployment has no env vars. Missing or invalid settings are
