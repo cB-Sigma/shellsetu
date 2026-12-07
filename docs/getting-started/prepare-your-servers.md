@@ -203,9 +203,24 @@ critical option, so servers accept it only from there:
 
 | Issuer | How |
 | --- | --- |
-| Vault, OpenBao | on the SSH role: `default_critical_options={"source-address":"<relay egress IP>"}` and `allowed_critical_options="source-address"` |
+| Vault, OpenBao | on the SSH role, `default_critical_options={"source-address":"<relay egress IP>"}`; **and** in the signing policy, `denied_parameters = { "critical_options" = [] }` (see below) |
 | Built-in CA | `LOCAL_CA_SOURCE_ADDRESS=<relay egress IP>` |
 | step-ca | a provisioner template that sets the `source-address` critical option |
+
+!!! danger "Vault and OpenBao: deny `critical_options` in the policy"
+    Vault does not merge the critical options a signing request names with the role's defaults: it **replaces**
+    them. Setting `allowed_critical_options="source-address"` therefore lets anyone who can sign ask for a wider
+    `source-address` (or none). Instead, deny the parameter in the policy that grants signing, so a request carrying
+    `critical_options` at all is refused, and the role's default always applies:
+
+    ```hcl
+    path "ssh/sign/shellsetu" {
+      capabilities      = ["update"]
+      denied_parameters = { "critical_options" = [] }
+    }
+    ```
+
+    ShellSetu never sends `critical_options`, so signing through it keeps working.
 
 !!! warning "Keep a way back in"
     Before you shut port 22 to everything but the relay, keep a break-glass path you have tested: the cloud provider's
