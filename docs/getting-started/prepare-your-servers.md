@@ -88,11 +88,17 @@ The drop-in directory is read when the main `sshd_config` has `Include /etc/ssh/
 Debian, Ubuntu, Fedora and RHEL images do. If yours does not, put the line in `sshd_config` itself. `sshd -t` checks
 the configuration before the reload, so a mistake does not lock you out.
 
-<!-- TODO: link scripts/server-setup/setup.sh and scripts/vaultssh/setup.sh once they are on main. -->
-!!! note "Setup scripts"
-    Scripts that do this for you (fetch the key, write the drop-in, check with `sshd -t` and roll back on failure,
-    and set up the Vault or OpenBao side for per-person certificates) are coming with the setup scripts. Until then,
-    the commands above are all there is to it.
+!!! tip "Or let the setup scripts do it"
+    - [`scripts/server-setup/setup.sh`](https://github.com/cB-Sigma/shellsetu/tree/main/scripts/server-setup), run as
+      root on each server (or from Ansible): fetches the CA key from Vault, OpenBao, step-ca or the relay (HTTPS only,
+      optionally pinned with `--fingerprint`), writes the drop-in, denies `root` and other system accounts by default,
+      checks with `sshd -t` and `sshd -T`, and rolls everything back on any failure. `--dry-run` shows the plan.
+    - [`scripts/vaultssh/setup.sh`](https://github.com/cB-Sigma/shellsetu/tree/main/scripts/vaultssh), run once against
+      Vault or OpenBao: sets up per-person certificates (below), never overwrites configuration it did not make, and
+      with `--source-address` binds every certificate to the relay
+      (see [Make ShellSetu the only way in](#make-shellsetu-the-only-way-in)).
+
+    Each script's README lists every option and its cautions.
 
 ## Once in total: which account a certificate opens
 
