@@ -51,6 +51,11 @@ step ssh config --roots > trusted_user_ca.pub     # see "Prepare your servers"
 For the command line, step-ca is shown the CLI's token too: it needs an OIDC provisioner that takes it (its client ID
 being that token's audience).
 
+!!! tip "Next: make your servers accept these certificates"
+    Each server needs one line, `TrustedUserCAKeys`, pointing at this CA's public key. No agent, no keys per person.
+    [Prepare your servers](../../getting-started/prepare-your-servers.md) shows the steps and what a certificate
+    looks like.
+
 ## ShellSetu settings
 
 ```sh

@@ -4,6 +4,37 @@ With certificates, your servers need one thing from ShellSetu: to trust your CA.
 key to copy per person, and no `authorized_keys` to keep up to date. This page is what you do **once per server**,
 **once in total**, and **per person** (nothing, if you already have a directory).
 
+## What the server receives
+
+Every time someone connects, your CA signs a fresh **SSH user certificate** for a key made on the spot. It is a
+small file that OpenSSH understands natively. `ssh-keygen -L -f <cert>` shows one like this:
+
+```text
+Type: ssh-ed25519-cert-v01@openssh.com user certificate
+Public key: ED25519-CERT SHA256:4QeZsL4foBhUz8zu3X50D5ttH+xdn1qOjdNd8N9YOZ4
+Signing CA: ED25519 SHA256:C9FrLUwvCcxfjMWqZBJshsIRHxKAv8hMPnPsFZ0rncU (using ssh-ed25519)
+Key ID: "shellsetu-jwt-sub-ada"
+Serial: 4242
+Valid: from 2026-12-07T09:30:00 to 2026-12-07T10:00:00
+Principals:
+        ada
+Critical Options: (none)
+Extensions:
+        permit-pty
+```
+
+What sshd does with each field:
+
+| Field | What it means on the server |
+| --- | --- |
+| **Signing CA** | sshd accepts the certificate only if this CA's key is in `TrustedUserCAKeys`. That one line is the whole server-side setup. |
+| **Principals** | the accounts it may log in as. Here only `ada`; asking to log in as `root` or `bob` is refused. |
+| **Valid** | a short window, here 30 minutes, set by your CA. After that it is useless; nothing to revoke. |
+| **Serial**, **Key ID** | written into sshd's own log at login, so one search ties the login to the person (see [Logs and SIEM](../integrations/logs-siem.md)). |
+| **Extensions** | what the session may do, such as a terminal (`permit-pty`); your CA's role decides. |
+
+The private key never leaves the browser tab or the CLI process, and no key is copied to the server.
+
 ## Once per server: trust the CA
 
 Get the CA's public key from the issuer you chose:

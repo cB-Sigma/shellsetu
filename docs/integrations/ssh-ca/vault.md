@@ -115,6 +115,11 @@ vault write auth/jwt/role/shellsetu \
 At Entra ID the CLI audience is `OIDC_CLI_AUDIENCE`, and the page's tokens carry no `azp`: bind the page's audience in
 a role of its own. Writing a role replaces it; write every field each time.
 
+!!! tip "Next: make your servers accept these certificates"
+    Each server needs one line, `TrustedUserCAKeys`, pointing at this CA's public key. No agent, no keys per person.
+    [Prepare your servers](../../getting-started/prepare-your-servers.md) shows the steps and what a certificate
+    looks like.
+
 ## ShellSetu settings
 
 ```sh

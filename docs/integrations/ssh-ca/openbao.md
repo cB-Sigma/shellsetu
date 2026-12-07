@@ -40,6 +40,11 @@ with `role` and `jwt`), the sign request (`POST /v1/<mount>/sign/<role>` with `p
 `valid_principals`), `POST /v1/auth/token/revoke-self`, the `X-Vault-Token` header, errors as `{"errors": [...]}`, and
 `GET /v1/sys/health` (200 active, 429 standby, 501 not initialized, 503 sealed).
 
+!!! tip "Next: make your servers accept these certificates"
+    Each server needs one line, `TrustedUserCAKeys`, pointing at this CA's public key. No agent, no keys per person.
+    [Prepare your servers](../../getting-started/prepare-your-servers.md) shows the steps and what a certificate
+    looks like.
+
 ## ShellSetu settings
 
 ```sh
