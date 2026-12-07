@@ -123,6 +123,7 @@ Read [What is ShellSetu?](what-is-shellsetu.md) next, or go straight to [Try it]
 
 -   [:octicons-rocket-24: **Try it**](getting-started/try-it.md): one `docker run`, no settings.
 -   [:octicons-checklist-24: **Set it up**](getting-started/set-it-up.md): from zero to production, step by step.
+-   [:octicons-server-24: **Prepare your servers**](getting-started/prepare-your-servers.md): one `TrustedUserCAKeys` line, and what a certificate looks like.
 -   [:octicons-shield-check-24: **Security model**](how-it-works/security-model.md): what the relay will and will not do.
 -   [:octicons-gear-24: **Settings**](reference/settings.md): every setting, grouped by area.
 
