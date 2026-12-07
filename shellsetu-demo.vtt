@@ -1,114 +1,126 @@
 WEBVTT
 
 1
-00:00:00.400 --> 00:00:09.500
-Everyone offers SSH. What matters is fitting what you already run, like this self-hosted NetBird network.
+00:00:00.400 --> 00:00:02.483
+Your team needs a shell on a server.
 
 2
-00:00:09.500 --> 00:00:18.400
-NetBird's policies let engineers reach the SSH servers, not payments. ShellSetu asks NetBird, person by person.
+00:00:02.483 --> 00:00:13.768
+Today, that usually means VPN clients, SSH keys copied onto laptops, a spreadsheet of who has access... and maybe a paid access product on top.
 
 3
-00:00:18.400 --> 00:00:25.300
-SSH in a browser tab, nothing to install. Sign-in is OIDC, like Entra ID or Okta.
+00:00:13.768 --> 00:00:16.620
+Here's the thing, though. You already own the pieces.
 
 4
-00:00:25.300 --> 00:00:29.500
-NetBird won't let Ada reach pay-1, so it isn't listed.
+00:00:16.620 --> 00:00:18.557
+You've got an identity provider.
 
 5
-00:00:29.500 --> 00:00:33.100
-Your Vault CA signs a 30-minute certificate.
+00:00:18.557 --> 00:00:20.422
+You've almost certainly got Vault.
 
 6
-00:00:33.100 --> 00:00:39.900
-Ada connects to web-1 with that certificate, and checks the host key before trusting it.
+00:00:20.422 --> 00:00:23.283
+And you probably run some kind of private network.
 
 7
-00:00:39.900 --> 00:00:48.400
-A real OpenSSH server, reached over NetBird, that trusts Vault's CA.
+00:00:23.283 --> 00:00:29.417
+ShellSetu just connects them, and gives your team SSH in a browser tab. That's it.
 
 8
-00:00:48.400 --> 00:01:11.800
-Now the commands an auditor cares about. auditd on the server records every one of them, with the production rules.
+00:00:29.417 --> 00:00:32.659
+So Ada signs in with the login she already has.
 
 9
-00:01:11.800 --> 00:01:21.700
-Connect as… also picks the port: db-1 answers on 2222 too.
+00:00:32.659 --> 00:00:38.305
+In this demo it's a stand-in, but for you, that's Entra ID, Okta, or Keycloak.
 
 10
-00:01:21.700 --> 00:01:24.800
-Still through the relay, on NetBird.
+00:00:38.305 --> 00:00:45.005
+Your Vault signs her a short-lived certificate: thirty minutes, for a key that was made right here in the tab.
 
 11
-00:01:24.800 --> 00:01:32.200
-Files work too: SFTP over the same relay, in a tab of its own.
+00:00:45.005 --> 00:00:51.171
+Nobody hands out keys. And your identity provider's groups can decide who gets a certificate at all.
 
 12
-00:01:32.200 --> 00:01:46.700
-Saved keys live in Ada's own folder in Vault. The browser keeps none of it, and each key is fetched for one connection at a time.
+00:00:51.171 --> 00:00:56.091
+She clicks web-1, and she's in. No password, no key on her laptop.
 
 13
-00:01:46.700 --> 00:01:53.600
-Here, build-1 opens with a key from Vault, for this one login.
+00:00:56.091 --> 00:01:00.095
+Now, who can reach which server? Your network already decides that.
 
 14
-00:01:53.600 --> 00:02:01.900
-Ada types in a payments server by hand. The relay asks NetBird first. NetBird says no, and nothing is dialled.
+00:01:00.095 --> 00:01:05.921
+Here it's NetBird, and it works with Tailscale too. ShellSetu asks it, person by person.
 
 15
-00:02:01.900 --> 00:02:10.400
-Closing a tab ends its session. The relay logs it, and sends a webhook.
+00:01:05.921 --> 00:01:11.539
+Ada's devices aren't allowed near the payments servers, so pay-1 isn't even in her list.
 
 16
-00:02:10.400 --> 00:02:23.700
-Now Grace turns off the NetBird policy that lets engineers reach the SSH servers.
+00:01:11.539 --> 00:01:15.674
+And if an admin turns her access off in NetBird while she's working...
 
 17
-00:02:23.700 --> 00:02:27.900
-Within seconds, Ada's open session ends.
+00:01:15.674 --> 00:01:18.382
+her session ends, seconds later.
 
 18
-00:02:27.900 --> 00:02:33.900
-Access revoked in NetBird ends the session. Grace turns it back on.
+00:01:18.382 --> 00:01:21.732
+Who gets which server? Ask the platform you already run.
 
 19
-00:02:33.900 --> 00:02:41.000
-Every step lands in the relay's own audit log: certificates, sessions, refusals.
+00:01:21.732 --> 00:01:26.590
+Here it's Backstage, but it's one small API, so it can be whatever you've built.
 
 20
-00:02:41.000 --> 00:02:45.100
-It feeds your catalog too: here, Backstage.
+00:01:26.590 --> 00:01:30.239
+Add Ada to the payments team, and pay-1 opens up for her.
 
 21
-00:02:45.100 --> 00:02:55.700
-A sessions plugin, built from the relay's signed webhooks: who, which server, how long, and how it ended.
+00:01:30.239 --> 00:01:32.286
+No change to ShellSetu at all.
 
 22
-00:02:55.700 --> 00:03:02.400
-ShellSetu's Show logs link lands here, filtered to one certificate serial.
+00:01:32.286 --> 00:01:33.955
+Take her off the team again...
 
 23
-00:03:02.400 --> 00:03:12.700
-From each session, one click opens the server-side trail in Grafana.
+00:01:33.955 --> 00:01:36.085
+and her live session is cut.
 
 24
-00:03:12.700 --> 00:03:22.700
-One session, end to end: the relay, the sshd login, each command, and the close.
+00:01:36.085 --> 00:01:41.872
+And here's the part your security team will like. Every session lands in the logs you already have.
 
 25
-00:03:22.700 --> 00:03:31.200
-sshd names Ada from the certificate, and its serial matches the relay's.
+00:01:41.872 --> 00:01:47.146
+Your platform sees them too: Backstage lists each one, who it was, and how it ended.
 
 26
-00:03:31.200 --> 00:03:41.300
-auditd ties every command to that login, as Ada, even under sudo.
+00:01:47.146 --> 00:01:51.815
+And the Show logs link takes you straight to everything for one certificate serial.
 
 27
-00:03:41.300 --> 00:03:50.900
-Right down to the relay closing the session.
+00:01:51.815 --> 00:01:58.241
+And that serial follows the session everywhere: from the relay, into the server's own SSH log,
 
 28
-00:03:50.900 --> 00:03:57.400
-And the raw records, in the logs you already keep.
+00:01:58.241 --> 00:01:59.687
+through every command,
+
+29
+00:01:59.687 --> 00:02:05.880
+to the moment it closed. That's Grafana here, but the same link works with Kibana or Splunk.
+
+30
+00:02:05.880 --> 00:02:11.431
+No new vendor. No per-seat licence. Just the things you already run, working together.
+
+31
+00:02:11.431 --> 00:02:15.542
+ShellSetu is free, open source, and you host it yourself.
 

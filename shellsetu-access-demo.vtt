@@ -1,70 +1,70 @@
 WEBVTT
 
 1
-00:00:04.900 --> 00:00:12.800
-This time, your catalog decides. In Backstage, each SSH server is a catalog resource, owned by a team.
+00:00:00.400 --> 00:00:08.332
+Who gets which server? Your company probably has one place that already knows: a service catalog, or an internal platform.
 
 2
-00:00:12.800 --> 00:00:16.700
-Ada is in team-web, which owns web-1.
+00:00:08.332 --> 00:00:13.648
+Here it's Backstage. Every server is in the catalog, and each one is owned by a team.
 
 3
-00:00:16.700 --> 00:00:20.200
-ShellSetu asks Backstage who gets what.
+00:00:13.648 --> 00:00:15.290
+Ada's on the web team.
 
 4
-00:00:20.200 --> 00:00:23.700
-Ada signs in through OIDC.
+00:00:15.290 --> 00:00:17.737
+She signs in with her usual login,
 
 5
-00:00:23.700 --> 00:00:30.600
-Backstage allows web-1 and db-1. pay-1 isn't hers, so it can't be found.
+00:00:17.737 --> 00:00:25.075
+and ShellSetu asks Backstage what she may open. Web-1 and db-1, yes. Pay-1? Not hers.
 
 6
-00:00:30.600 --> 00:00:34.700
-web-1 opens, checked with Backstage first.
+00:00:25.075 --> 00:00:29.579
+Now Grace adds her to the payments team. That's one line in the catalog.
 
 7
-00:00:34.700 --> 00:00:43.400
-Now Grace adds Ada to team-payments, in the catalog's YAML.
+00:00:29.579 --> 00:00:31.909
+Ada refreshes, and there's pay-1.
 
 8
-00:00:43.400 --> 00:00:48.100
-Backstage picks up the change within seconds.
+00:00:31.909 --> 00:00:34.911
+She's in, and nobody touched ShellSetu's config.
 
 9
-00:00:48.100 --> 00:00:56.300
-Ada refreshes, and pay-1 is there.
+00:00:34.911 --> 00:00:40.801
+Backstage even shows the live session on the server's own page, with its certificate serial.
 
 10
-00:00:56.300 --> 00:01:02.900
-It opens. Not one ShellSetu setting changed.
+00:00:40.801 --> 00:00:43.070
+Then Grace takes her off the team again...
 
 11
-00:01:02.900 --> 00:01:07.100
-Backstage shows who may open pay-1, and the live session.
+00:00:43.070 --> 00:00:49.670
+and within one heartbeat, her pay-1 session is cut. Web-1 keeps going: that's still her team's.
 
 12
-00:01:07.100 --> 00:01:10.100
-Then Grace removes her again.
+00:00:49.670 --> 00:00:56.591
+It's all on the record: who may open pay-1 now, and that Ada's session ended because her access was withdrawn.
 
 13
-00:01:10.100 --> 00:01:33.000
-Within one heartbeat, Backstage tells the relay to cut Ada's pay-1 session.
+00:00:56.591 --> 00:00:59.547
+Her own page lists every session she's had.
 
 14
-00:01:33.000 --> 00:01:55.200
-And it ends: Access ended. web-1 stays open, because team-web still owns it.
+00:00:59.547 --> 00:01:03.902
+And like every ShellSetu session, it lands in the logs you already run.
 
 15
-00:01:55.200 --> 00:02:03.600
-pay-1's record shows Ada is gone, and her session ended because access was withdrawn.
+00:01:03.902 --> 00:01:07.600
+The Show logs link jumps straight to one certificate serial,
 
 16
-00:02:03.600 --> 00:02:07.200
-Ada's page lists all her sessions.
+00:01:07.600 --> 00:01:15.651
+and that serial ties it all together, from the relay to the server's own login. Grafana here, or Kibana, or Splunk.
 
 17
-00:02:07.200 --> 00:02:12.280
-Add NetBird on top, and it can only take access away.
+00:01:15.651 --> 00:01:19.762
+ShellSetu is free, open source, and you host it yourself.
 
