@@ -10,8 +10,21 @@ network, your platform and your logs.**
 
 ![A 40-second tour: sign in with your identity provider, Vault signs a short-lived certificate, SSH in a browser tab, the network decides who reaches what, your platform (here Backstage) decides who gets which server, and every session lands in your logs](media/shellsetu-tour.webp){ width="800" }
 
-:material-play-circle: [Watch the 2-minute demo](https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-demo.mp4)
-· :material-play-circle: [Your platform decides access, shown with Backstage (1 min)](https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-access-demo.mp4)
+## Watch the demo
+
+<video controls preload="metadata" width="100%" poster="media/shellsetu-tour.webp">
+  <source src="media/video/shellsetu-demo.mp4" type="video/mp4">
+  <track kind="captions" src="media/video/shellsetu-demo.vtt" srclang="en" label="English" default>
+  <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-demo.mp4">Watch the 2-minute demo</a>
+</video>
+
+**Your platform decides access, shown with Backstage** (1 min)
+
+<video controls preload="metadata" width="100%">
+  <source src="media/video/shellsetu-access-demo.mp4" type="video/mp4">
+  <track kind="captions" src="media/video/shellsetu-access-demo.vtt" srclang="en" label="English">
+  <a href="https://github.com/cB-Sigma/shellsetu/blob/demo-media/shellsetu-access-demo.mp4">Watch it on GitHub</a>
+</video>
 
 Giving people a shell on a server usually means VPN clients, SSH keys copied onto laptops, a spreadsheet of who has
 access, and often a paid access product on top. You already own the pieces: an identity provider, almost certainly
