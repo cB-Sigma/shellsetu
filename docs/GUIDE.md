@@ -1,7 +1,7 @@
 # ShellSetu guide
 
 The full reference: features, the relay's rules, every setting, deployment and development. The
-[README](../README.md) is the short introduction.
+[README](https://github.com/cb-sigma/shellsetu/blob/main/README.md) is the short introduction.
 
 An SSH terminal and SFTP file browser that runs in a browser tab, like a desktop SSH client: pick a server, get a
 shell, browse and transfer its files.
@@ -1489,7 +1489,7 @@ devsshd runs commands as whoever started it, for anyone holding that key: it is 
 ## SSH client (WebAssembly)
 
 The client is `cmd/sshwasm`, a thin layer over `golang.org/x/crypto/ssh` and `github.com/pkg/sftp`, and implements
-exactly the TypeScript contract in [`web/src/ssh/api.ts`](../web/src/ssh/api.ts) (`globalThis.webssh`).
+exactly the TypeScript contract in [`web/src/ssh/api.ts`](https://github.com/cb-sigma/shellsetu/blob/main/web/src/ssh/api.ts) (`globalThis.webssh`).
 
 ```bash
 make wasm             # builds web/public/ssh.wasm and copies Go's wasm_exec.js next to it
@@ -1992,7 +1992,7 @@ the AI chip).
 
 ## Environment variables
 
-None is needed to start; see [`.env.example`](../.env.example). With none set the server starts on 8080 and logs two
+None is needed to start; see [`.env.example`](https://github.com/cb-sigma/shellsetu/blob/main/.env.example). With none set the server starts on 8080 and logs two
 warnings: the relay has no servers, and `PUBLIC_HOST` is not set. The `OIDC_*`, `VAULT_*`, `STEP_CA_*`, `CERT_ISSUER`
 and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the access service" below the table.
 
@@ -2096,7 +2096,7 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 
 The access service is an API any system can implement: see
 [docs/ACCESS_SERVICE.md](ACCESS_SERVICE.md) and its OpenAPI document, [docs/access-service.openapi.yaml](access-service.openapi.yaml).
-[examples/access-service](../examples/access-service) is a small reference implementation to copy and adapt: the four
+[examples/access-service](https://github.com/cb-sigma/shellsetu/tree/main/examples/access-service) is a small reference implementation to copy and adapt: the four
 operations from a YAML file of servers and rules, sessions in memory, the static token.
 
 Four optional parts, each switched on by its own variables and read only in `internal/config`:
@@ -2152,7 +2152,7 @@ in the background and again whenever it is needed.
   `oidc_discovery_url` the v2.0 issuer above. Set `VAULT_ADDR`, `VAULT_JWT_ROLE=<role>`,
   `VAULT_SSH_SIGN_PATH=ssh/sign/<role>` (and `VAULT_JWT_MOUNT` if the method is not mounted at `jwt`).
 - **The access service**: any implementation of [docs/ACCESS_SERVICE.md](ACCESS_SERVICE.md), for example
-  [examples/access-service](../examples/access-service). Set `ACCESS_API_URL` to its base URL.
+  [examples/access-service](https://github.com/cb-sigma/shellsetu/tree/main/examples/access-service). Set `ACCESS_API_URL` to its base URL.
 - **The ingress**: `PUBLIC_HOST=ssh.example.com`, and `TRUSTED_PROXIES` to the network the ingress connects from
   (the nodes' network; a list of single nodes is not needed), so the access service is told the person's own
   address and not the ingress's.

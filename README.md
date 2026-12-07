@@ -3,6 +3,7 @@
 **Free, self-hosted SSH in a browser tab, wired into what you already run: your identity provider, your Vault, your network, your platform and your logs.**
 
 [![CI](https://github.com/cb-sigma/shellsetu/actions/workflows/ci.yml/badge.svg)](https://github.com/cb-sigma/shellsetu/actions/workflows/ci.yml)
+[![Docs](https://github.com/cb-sigma/shellsetu/actions/workflows/docs.yml/badge.svg)](https://cb-sigma.github.io/shellsetu/)
 [![Go Report Card](https://goreportcard.com/badge/github.com/cb-sigma/shellsetu)](https://goreportcard.com/report/github.com/cb-sigma/shellsetu)
 [![Go version](https://img.shields.io/github/go-mod/go-version/cb-sigma/shellsetu)](go.mod)
 [![License](https://img.shields.io/github/license/cb-sigma/shellsetu)](LICENSE)
@@ -135,6 +136,9 @@ SSH_TARGETS=dev=127.0.0.1:2222 ./bin/server         # open http://127.0.0.1:8080
 ```
 
 ## Documentation
+
+**Docs site: <https://cb-sigma.github.io/shellsetu/>**: what ShellSetu is, how to set it up end to end, every
+integration, the APIs, and how to bring your own system. The same pages are in [docs/](docs/).
 
 - [docs/GUIDE.md](docs/GUIDE.md): the full guide: features, the relay and its rules, sign-in and certificates,
   every setting, the command-line client, running and testing locally, the container.

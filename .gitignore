@@ -33,3 +33,6 @@ node_modules/
 # The Backstage packages' build output (contrib/backstage-plugin-shellsetu)
 /contrib/backstage-plugin-shellsetu/*/dist/
 /contrib/backstage-plugin-shellsetu/dist-types/
+
+# The documentation site, built by mkdocs (mkdocs.yml)
+site/

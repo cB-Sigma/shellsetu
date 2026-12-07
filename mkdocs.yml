@@ -1,0 +1,149 @@
+site_name: ShellSetu
+site_description: Free, self-hosted SSH in a browser tab that plugs into the identity provider, CA, network, platform and logs you already run.
+site_url: https://cb-sigma.github.io/shellsetu/
+repo_url: https://github.com/cb-sigma/shellsetu
+repo_name: cb-sigma/shellsetu
+edit_uri: edit/main/docs/
+copyright: ShellSetu is licensed under the Apache License 2.0.
+
+# The existing reference documents (GUIDE.md, ACCESS_SERVICE.md, ...) stay where they are; the site is built around them.
+docs_dir: docs
+exclude_docs: |
+  requirements.txt
+
+theme:
+  name: material
+  features:
+    - content.action.edit
+    - content.code.copy
+    - content.tabs.link
+    - navigation.indexes
+    - navigation.sections
+    - navigation.tabs
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - search.suggest
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil
+
+plugins:
+  - search
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      # GitHub-style anchors, so links into GUIDE.md and the other documents work on GitHub and on the site alike.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+nav:
+  - Home: index.md
+  - What is ShellSetu?: what-is-shellsetu.md
+  - Getting started:
+      - Try it: getting-started/try-it.md
+      - Set it up: getting-started/set-it-up.md
+      - Prepare your servers: getting-started/prepare-your-servers.md
+      - Production checklist: getting-started/production-checklist.md
+  - How it works:
+      - Architecture: how-it-works/architecture.md
+      - Security model: how-it-works/security-model.md
+      - Session lifecycle: how-it-works/session-lifecycle.md
+  - Integrations:
+      - integrations/index.md
+      - Identity providers:
+          - OpenID Connect (any provider): integrations/identity/oidc.md
+          - Microsoft Entra ID: integrations/identity/entra-id.md
+          - Okta: integrations/identity/okta.md
+          - Keycloak: integrations/identity/keycloak.md
+          - Other providers: integrations/identity/other-providers.md
+      - SSH certificate authority:
+          - integrations/ssh-ca/index.md
+          - HashiCorp Vault: integrations/ssh-ca/vault.md
+          - OpenBao: integrations/ssh-ca/openbao.md
+          - step-ca: integrations/ssh-ca/step-ca.md
+          - Built-in CA: integrations/ssh-ca/built-in-ca.md
+          - Cloud KMS (experimental): integrations/ssh-ca/cloud-kms.md
+          - Setting up sshd: integrations/ssh-ca/sshd.md
+      - Keychain (Vault or OpenBao): integrations/keychain.md
+      - Mesh network:
+          - Tailscale: integrations/mesh/tailscale.md
+          - NetBird: integrations/mesh/netbird.md
+      - Backstage: integrations/backstage.md
+      - Logs and SIEM: integrations/logs-siem.md
+      - Webhooks: integrations/webhooks.md
+  - Terminal & AI agents:
+      - Command-line client: terminal-and-agents/cli.md
+      - AI agents (MCP): terminal-and-agents/ai-agents.md
+  - Bring your own system:
+      - Write an access service: byo/access-service.md
+      - Receive webhooks: byo/webhook-receiver.md
+      - Plug in your log search: byo/log-search.md
+  - Reference:
+      - Settings: reference/settings.md
+      - HTTP API: reference/http-api.md
+      - CLI: reference/cli.md
+      - Deep links: reference/deep-links.md
+      - Access service OpenAPI: reference/openapi.md
+      - Source documents:
+          - The full guide (GUIDE.md): GUIDE.md
+          - Access service (ACCESS_SERVICE.md): ACCESS_SERVICE.md
+          - Log lines (LOGS.md): LOGS.md
+          - Webhooks (WEBHOOKS.md): WEBHOOKS.md
+          - Keychain (KEYCHAIN.md): KEYCHAIN.md
+          - Deep links (DEEP_LINKS.md): DEEP_LINKS.md
+  - Operations:
+      - Deployment: operations/deployment.md
+      - Upgrading: operations/upgrading.md
+      - FAQ: operations/faq.md
+  - Project:
+      - Contributing: project/contributing.md
+      - Security: project/security.md
