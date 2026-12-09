@@ -1,0 +1,107 @@
+package mcphttp
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestARelayThatCannotBeReadIs503NotAnInvalidToken(t *testing.T) {
+	w := newWorld(t, nil)
+	w.relay.failing.Store(true)
+	good := w.relay.token(t, w.resource, "deploy", nil, nil)
+	response := w.post(t, "/mcp", good, nil)
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" ||
+		strings.Contains(response.Header.Get("WWW-Authenticate"), "invalid_token") {
+		t.Errorf("%d %q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	}
+	if !strings.Contains(w.logged(), `msg="the relay's keys cannot be read"`) {
+		t.Errorf("log: %s", w.logged())
+	}
+	// While it backs off it is not asked again, and still 503.
+	if response := w.post(t, "/mcp", good, nil); response.StatusCode != http.StatusServiceUnavailable || w.relay.fetches.Load() != 1 {
+		t.Errorf("backing off: %d, %d fetches", response.StatusCode, w.relay.fetches.Load())
+	}
+	// A failure arms no 30 s wait: once the relay answers, the next request after the short backoff fetches the keys.
+	w.relay.failing.Store(false)
+	w.clock.advance(failureBackoff + time.Second)
+	if response := w.post(t, "/mcp", good, nil); response.StatusCode != http.StatusOK {
+		t.Errorf("after the relay came back: %d", response.StatusCode)
+	}
+}
+
+func TestKeysHeldKeepWorkingWhileTheRelayIsDown(t *testing.T) {
+	w := newWorld(t, nil)
+	long := map[string]any{"exp": time.Now().Add(time.Hour).Unix()}
+	good := w.relay.token(t, w.resource, "deploy", long, nil)
+	if response := w.post(t, "/mcp", good, nil); response.StatusCode != http.StatusOK {
+		t.Fatalf("%d", response.StatusCode)
+	}
+	w.relay.failing.Store(true)
+	w.clock.advance(keyMaxAge + time.Minute)
+	// The keys are old: they are fetched again, which fails, and the key held still works.
+	if response := w.post(t, "/mcp", w.relay.token(t, w.resource, "deploy", map[string]any{"jti": "deploy-2", "exp": long["exp"]}, nil), nil); response.StatusCode != http.StatusOK {
+		t.Errorf("a held key while the relay is down: %d", response.StatusCode)
+	}
+	if w.relay.fetches.Load() != 2 {
+		t.Errorf("%d fetches", w.relay.fetches.Load())
+	}
+}
+
+func TestAKeyTheRelayDroppedStopsBeingTrusted(t *testing.T) {
+	w := newWorld(t, nil)
+	long := map[string]any{"exp": time.Now().Add(time.Hour).Unix()}
+	old := w.relay.token(t, w.resource, "deploy", long, nil)
+	if response := w.post(t, "/mcp", old, nil); response.StatusCode != http.StatusOK {
+		t.Fatalf("%d", response.StatusCode)
+	}
+	// The relay rotates its key; once the keys held are older than keyMaxAge they are read again.
+	w.relay.mu.Lock()
+	w.relay.key, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	w.relay.kid = "relay-key-2"
+	w.relay.mu.Unlock()
+	w.clock.advance(keyMaxAge + time.Minute)
+	if response := w.post(t, "/mcp", old, nil); response.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the dropped key: %d", response.StatusCode)
+	}
+	if response := w.post(t, "/mcp", w.relay.token(t, w.resource, "deploy", long, nil), nil); response.StatusCode != http.StatusOK {
+		t.Errorf("the new key: %d", response.StatusCode)
+	}
+}
+
+func TestAFloodOfUnknownKeysFetchesOnceAndNeverHoldsUpAKnownOne(t *testing.T) {
+	relay := newFakeRelay(t)
+	w := newWorldWith(t, relay, nil)
+	good := relay.token(t, w.resource, "deploy", nil, nil)
+	if response := w.post(t, "/mcp", good, nil); response.StatusCode != http.StatusOK {
+		t.Fatalf("%d", response.StatusCode)
+	}
+	w.clock.advance(keyRefreshEvery + time.Second)
+	relay.jwksGate = make(chan struct{})
+	forged := relay.token(t, w.resource, "deploy", nil, map[string]string{"kid": "forged"})
+	var flood sync.WaitGroup
+	for range 20 {
+		flood.Go(func() { w.post(t, "/mcp", forged, nil) })
+	}
+	// The one fetch the flood started is held; a token of a key held is verified meanwhile.
+	done := make(chan int, 1)
+	go func() { done <- w.post(t, "/mcp", good, nil).StatusCode }()
+	select {
+	case status := <-done:
+		if status != http.StatusOK {
+			t.Errorf("a known key during the flood: %d", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a known key waited for the flood's fetch")
+	}
+	close(relay.jwksGate)
+	flood.Wait()
+	if fetched := relay.fetches.Load(); fetched != 2 {
+		t.Errorf("the flood fetched %d times", fetched-1)
+	}
+}

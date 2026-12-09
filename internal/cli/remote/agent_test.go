@@ -169,3 +169,23 @@ func TestKnownHostsInMemoryNeverWriteTheirSeed(t *testing.T) {
 		t.Errorf("a missing file: %v", err)
 	}
 }
+
+// An agent's account logs in as the certificate's one principal, unless a user is asked for; any other account as
+// root by default.
+func TestAnAgentsAccountLogsInAsTheCertificatesPrincipal(t *testing.T) {
+	agent := &Account{certificateUser: true, issued: &issued{principals: []string{"agent-deploy"}}}
+	for asked, want := range map[string]string{"": "agent-deploy", "ops": "ops"} {
+		if user, err := agent.userFor(Request{User: asked}); err != nil || user != want {
+			t.Errorf("asked %q: %q %v", asked, user, err)
+		}
+	}
+	for name, principals := range map[string][]string{"none": nil, "two": {"agent-deploy", "root"}} {
+		several := &Account{certificateUser: true, issued: &issued{principals: principals}}
+		if user, err := several.userFor(Request{}); err == nil {
+			t.Errorf("%s: logged in as %q", name, user)
+		}
+	}
+	if user, _ := (&Account{issued: &issued{principals: []string{"agent-deploy"}}}).userFor(Request{}); user != DefaultUser {
+		t.Errorf("a person's account: %q", user)
+	}
+}

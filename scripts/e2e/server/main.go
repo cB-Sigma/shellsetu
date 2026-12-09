@@ -159,11 +159,21 @@ func main() {
 		Keychain:         keychainSettings(o, personal, fakes),
 		WAG:              wagAuthority(wag),
 	})
+	if fakes != nil {
+		fakes.run(relay, logger)
+	}
+	announce(fakes, wag, ai)
+	// The suite reads this line to learn the port; in signed-in and WAG modes it comes after the fakes' addresses.
+	fmt.Printf("listening %s\n", listener.Addr())
+	_ = http.Serve(listener, handler)
+}
+
+// announce prints where the suite finds the fakes: WAG mode's grant minter, the signed-in fakes, the fake AI.
+func announce(fakes *signedIn, wag *wagRelay, ai *fakeAI) {
 	if wag != nil {
 		fmt.Println(wag.line)
 	}
 	if fakes != nil {
-		fakes.run(relay, logger)
 		for _, line := range fakes.lines {
 			fmt.Println(line)
 		}
@@ -171,9 +181,6 @@ func main() {
 	if ai != nil {
 		fmt.Println("ai " + ai.server.URL)
 	}
-	// The suite reads this line to learn the port; in signed-in mode it comes after the fakes' addresses.
-	fmt.Printf("listening %s\n", listener.Addr())
-	_ = http.Serve(listener, handler)
 }
 
 // accessOf is the relay's access settings: the signed-in fakes', WAG mode's (with its authorization server), or none.

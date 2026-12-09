@@ -1618,18 +1618,24 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
   trailing slash); MCP is served at its path. It must be one of the `resources` of the agents' registration in
   `WAG_CONFIG`: the relay issues access tokens for it, and only for agents of that registration.
 - **The authorization server** is the relay: `--authorization-server` is its issuer identifier,
-  `https://PUBLIC_HOST`, which is the default when `--relay` is that address. `--relay` is where the service reaches
+  `https://PUBLIC_HOST`, which is the default when `--relay` is that address (`--relay ssh.example.com` is read as
+  `https://ssh.example.com`). `--relay` is where the service reaches
   the relay (an address inside the platform's network is fine); the service checks that the relay's metadata names
   that issuer before it trusts the relay's keys.
-- **Its metadata** (RFC 9728) is at `/.well-known/oauth-protected-resource` and, for a resource with a path, at that
-  path after it (`/.well-known/oauth-protected-resource/mcp`): `resource`, `authorization_servers` (the relay),
-  `bearer_methods_supported` (`header`) and `resource_name` (`--name`, default ShellSetu).
-- **Each request** carries the relay's access token as `Authorization: Bearer` (never in the address, which is
-  refused). The service checks it against the relay's key set (fetched from the relay, kept, and fetched again,
-  at most every 30 s, for a key it does not know): ES256, type `at+jwt`, issued by the relay, this resource as its
-  only audience, within its time, and one of the relay's agents (`sub` `wag:<name>`, its `agent` and its
-  registration). Otherwise it answers 401 with `WWW-Authenticate: Bearer resource_metadata="<the metadata's
-  address>"`, and `error="invalid_token"` when a token was given, which is how an MCP client finds the relay.
+- **Its metadata** (RFC 9728) is at `/.well-known/oauth-protected-resource` with the resource's path after it
+  (`/.well-known/oauth-protected-resource/mcp`; the bare path only for a resource without one, §3.3): `resource`,
+  `authorization_servers` (the relay), `bearer_methods_supported` (`header`) and `resource_name` (`--name`, default
+  ShellSetu). A resource under `/.well-known/` is refused.
+- **Each request** carries the relay's access token as `Authorization: Bearer` (one in the address is refused, 400
+  with `error="invalid_request"`). The service checks it against the relay's key set: ES256, type `at+jwt`, issued
+  by the relay, this resource as its only audience, within its time, and one of the relay's agents (`sub`
+  `wag:<name>`, its `agent` and its registration). Otherwise it answers 401 with `WWW-Authenticate: Bearer
+  resource_metadata="<the metadata's address>"`, and `error="invalid_token"` when a token was given, which is how an
+  MCP client finds the relay.
+- **The relay's keys** are fetched from the relay (one fetch at a time, whoever is waiting), again for a key the
+  service does not hold (at most every 30 s), and when they are 10 minutes old, so that a key the relay dropped stops
+  being trusted. While the relay cannot be read, keys already held keep working, and a token of a key not held is
+  answered 503 with `Retry-After` (not 401: the token may well be good), for 5 s before the relay is asked again.
 - **Toward the relay** the service presents the same access token on the agent API, which checks it again with
   the agent's mapping: the servers it lists, the tickets and the certificate for its principal. This is not the
   token passthrough MCP forbids (a server handing on a token meant for itself to another service): the relay issued
@@ -1638,13 +1644,19 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
 - **Sessions.** Each MCP session belongs to the agent whose token opened it; a token of another agent cannot use it.
   Per session the service makes a key in memory, has the relay sign it for the agent (`clientKind` `agent`), and
   gets a ticket per connection, exactly as the command-line client does; it logs in as the certificate's one
-  principal. Keys, certificates and tokens are never written or logged. Host keys are trusted from
-  `--known-hosts` (a known hosts file of shellsetu's, read once) and, with `--accept-new-host-keys`, the first time
-  the process sees a server's key, in memory only.
-- **Limits.** `--max-sessions` (64) and `--max-sessions-per-agent` (4) at once (more is 429), `--max-body` (8 MiB),
-  `--idle-timeout` (10m) and `--session-timeout` (1h). `--read-only` is as `shellsetu mcp --read-only`.
+  principal. Keys, certificates and tokens are never written or logged.
+- **Host keys** are trusted from `--known-hosts`: a known hosts file of shellsetu's (`shellsetu ssh` keeps one per
+  relay under its configuration directory), read once and never written. Use it in production. With
+  `--accept-new-host-keys` a server's key is also trusted the first time an agent's session meets it, in memory only
+  and for that agent only (each agent keeps its own): trust on first use, so a connection that is intercepted the
+  first time is trusted from then on, until the service restarts.
+- **Limits.** `--max-sessions` (64) and `--max-sessions-per-agent` (4) at once (more is 429; a request that makes
+  no session gives its place back at once), `--max-calls-per-session` (4 tool calls running at once in a session;
+  more are answered with an error), `--max-body` (8 MiB), `--idle-timeout` (10m) and `--session-timeout` (1h).
+  `--read-only` is as `shellsetu mcp --read-only`.
 - **TLS.** `--tls-cert` and `--tls-key` serve TLS; `--behind-tls` serves plain HTTP when a proxy in front terminates
-  TLS (it must pass the `Host` header on: the service answers only for its resource's host, 421 otherwise). Without
+  TLS (it must pass the `Host` header on: the service answers only for its resource's host, letter case and the
+  default port aside, 421 otherwise). Without
   either it refuses to listen on anything but a loopback address.
 - One line per tool call (`mcp tool call`: agent, tool, server, outcome, duration; never what a call carried or
   returned), as JSON on standard error ([LOGS.md](LOGS.md)).
@@ -1652,7 +1664,8 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
 Every flag has an environment variable for a container's settings: `SHELLSETU_MCP_LISTEN` (`--http`),
 `SHELLSETU_MCP_RELAY` (else `SHELLSETU_SERVER`), `SHELLSETU_MCP_RESOURCE`, `SHELLSETU_MCP_AUTHORIZATION_SERVER`,
 `SHELLSETU_MCP_NAME`, `SHELLSETU_MCP_TLS_CERT`, `SHELLSETU_MCP_TLS_KEY`, `SHELLSETU_MCP_BEHIND_TLS`,
-`SHELLSETU_MCP_MAX_SESSIONS`, `SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT`, `SHELLSETU_MCP_MAX_BODY`,
+`SHELLSETU_MCP_MAX_SESSIONS`, `SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT`, `SHELLSETU_MCP_MAX_CALLS_PER_SESSION`,
+`SHELLSETU_MCP_MAX_BODY`,
 `SHELLSETU_MCP_IDLE_TIMEOUT`, `SHELLSETU_MCP_SESSION_TIMEOUT`, `SHELLSETU_MCP_READ_ONLY`, `SHELLSETU_MCP_KNOWN_HOSTS`
 and `SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS`; a flag given wins.
 

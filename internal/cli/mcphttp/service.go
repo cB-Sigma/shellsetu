@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -46,10 +49,14 @@ type Options struct {
 
 // Service is the remote MCP service: its handler and its sessions.
 type Service struct {
-	settings   Settings
-	options    Options
-	verifier   *verifier
-	knownHosts *remote.KnownHosts
+	settings Settings
+	options  Options
+	verifier *verifier
+	// seed is the known hosts of --known-hosts; knownHosts are each agent's own, starting from it, so that what one
+	// agent's first connection trusts (--accept-new-host-keys) is trusted for that agent only.
+	seed       map[string]remote.KnownHost
+	hostsMu    sync.Mutex
+	knownHosts map[string]*remote.KnownHosts
 
 	mu       sync.Mutex
 	sessions map[*agentSession]bool
@@ -73,10 +80,12 @@ func New(settings Settings, options Options) (*Service, error) {
 			return nil, err
 		}
 	}
-	keys := &keySet{relay: settings.Relay, issuer: settings.AuthorizationServer, client: options.HTTP, now: options.Now}
+	logger := options.Logger
+	keys := &keySet{relay: settings.Relay, issuer: settings.AuthorizationServer, client: options.HTTP, now: options.Now,
+		logger: func(err error) { logger.Warn(logKeysUnreadable, "cause", err.Error()) }}
 	return &Service{
 		settings: settings, options: options, verifier: &verifier{keys: keys, resource: settings.Resource, now: options.Now},
-		knownHosts: remote.NewMemoryKnownHosts(seed), sessions: map[*agentSession]bool{},
+		seed: seed, knownHosts: map[string]*remote.KnownHosts{}, sessions: map[*agentSession]bool{},
 	}, nil
 }
 
@@ -91,24 +100,58 @@ func (s *Service) Handler() http.Handler {
 		// The Host header is checked against the resource's own host (onlyOurHost), which is stricter.
 		DisableLocalhostProtection: true,
 	})
-	protected := auth.RequireBearerToken(s.verify, &auth.RequireBearerTokenOptions{ResourceMetadataURL: s.settings.metadataURL(), ClockSkew: clockSkew})
+	protected := auth.RequireBearerToken(verified, &auth.RequireBearerTokenOptions{ResourceMetadataURL: s.settings.metadataURL(), ClockSkew: clockSkew})
 	mux := http.NewServeMux()
-	mux.Handle(wellKnownMetadata, metadata)
-	if path := s.settings.metadataPath(); path != wellKnownMetadata {
-		mux.Handle(path, metadata)
-	}
-	mux.Handle(s.settings.mcpPath(), s.bounded(protected(s.admitted(streamable))))
+	// RFC 9728 §3.3: the well-known path with the resource's path inserted (the bare one for a resource without one).
+	mux.Handle(s.settings.metadataPath(), metadata)
+	mux.Handle(s.settings.mcpPath(), s.bounded(s.checked(protected(s.admitted(streamable)))))
 	return s.onlyOurHost(mux)
 }
 
-// verify is the verifier, with the reason a key set could not be read logged here and not told to the client.
-func (s *Service) verify(ctx context.Context, token string, req *http.Request) (*auth.TokenInfo, error) {
-	info, err := s.verifier.verify(ctx, token, req)
-	if err != nil && !errors.Is(err, auth.ErrInvalidToken) {
-		s.options.Logger.Warn(logKeysUnreadable, "cause", err.Error())
-		return nil, errors.New("the service cannot check tokens right now")
+// verifiedKey carries the verifier's answer from checked to the SDK's middleware.
+type verifiedKey struct{}
+
+// verdict is the verifier's answer about a request's token.
+type verdict struct {
+	info *auth.TokenInfo
+	err  error
+}
+
+// checked verifies the request's bearer token before the SDK's middleware sees it, so that a key set the relay
+// cannot give now is 503 (the agent keeps its token and tries again) and not 401; without a token the SDK answers.
+func (s *Service) checked(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		token, ok := bearerToken(req)
+		if !ok {
+			next.ServeHTTP(w, req)
+			return
+		}
+		info, err := s.verifier.verify(req.Context(), token, req)
+		if errors.Is(err, errKeysUnavailable) {
+			w.Header().Set("Retry-After", strconv.Itoa(int(failureBackoff.Seconds())))
+			http.Error(w, "the service cannot check tokens right now; try again shortly", http.StatusServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), verifiedKey{}, verdict{info: info, err: err})))
+	})
+}
+
+// verified is the SDK's verifier: the answer checked gave for this request.
+func verified(_ context.Context, _ string, req *http.Request) (*auth.TokenInfo, error) {
+	answer, ok := req.Context().Value(verifiedKey{}).(verdict)
+	if !ok || (answer.info == nil && answer.err == nil) {
+		return nil, errToken
 	}
-	return info, err
+	return answer.info, answer.err
+}
+
+// bearerToken is the request's bearer token, read as the SDK reads it.
+func bearerToken(req *http.Request) (string, bool) {
+	fields := strings.Fields(req.Header.Get("Authorization"))
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "bearer") {
+		return "", false
+	}
+	return fields[1], true
 }
 
 // onlyOurHost answers only requests for the resource's own host: a page elsewhere cannot reach the service through
@@ -116,7 +159,7 @@ func (s *Service) verify(ctx context.Context, token string, req *http.Request) (
 func (s *Service) onlyOurHost(next http.Handler) http.Handler {
 	host := hostOf(s.settings.Resource)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Host != host {
+		if canonicalHost(req.Host, s.settings.Resource) != host {
 			http.Error(w, "this service answers for "+host+" only", http.StatusMisdirectedRequest)
 			return
 		}
@@ -128,6 +171,7 @@ func (s *Service) onlyOurHost(next http.Handler) http.Handler {
 func (s *Service) bounded(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Query().Has("access_token") {
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_request"`)
 			http.Error(w, "the access token goes in the Authorization header, never in the address", http.StatusBadRequest)
 			return
 		}
@@ -158,7 +202,18 @@ func (s *Service) admitted(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), admittedKey{}, session)))
+		// A request that made no session (malformed, refused) gives its place back at once.
+		if mcpSession, _ := session.state(); mcpSession == nil {
+			s.release(session)
+		}
 	})
+}
+
+// release drops a session's place.
+func (s *Service) release(session *agentSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, session)
 }
 
 // The reasons a session is refused.
@@ -185,7 +240,7 @@ func (s *Service) admit(info *auth.TokenInfo) (*agentSession, string) {
 	case mine >= s.settings.MaxSessionsPerAgent:
 		return nil, refusedAgent
 	}
-	session := &agentSession{service: s, agent: info.UserID, created: now}
+	session := &agentSession{service: s, agent: info.UserID, created: now, slots: make(chan struct{}, s.settings.MaxCallsPerSession)}
 	s.sessions[session] = true
 	return session, ""
 }
@@ -234,6 +289,8 @@ type agentSession struct {
 	// agent is the token's subject, wag:<name>; the SDK lets only a token with the same subject use the session.
 	agent   string
 	created time.Time
+	// slots bound the tool calls running at once in the session (MaxCallsPerSession).
+	slots chan struct{}
 
 	mu      sync.Mutex
 	token   string
@@ -275,12 +332,24 @@ func (a *agentSession) currentToken(context.Context) (string, error) {
 	return a.token, nil
 }
 
+// knownHostsOf is agent's own known hosts, in memory, starting from --known-hosts.
+func (s *Service) knownHostsOf(agent string) *remote.KnownHosts {
+	s.hostsMu.Lock()
+	defer s.hostsMu.Unlock()
+	hosts := s.knownHosts[agent]
+	if hosts == nil {
+		hosts = remote.NewMemoryKnownHosts(s.seed)
+		s.knownHosts[agent] = hosts
+	}
+	return hosts
+}
+
 // open is the agent's account at the relay, made when a tool first needs it (mcpserver keeps it for the session).
 func (a *agentSession) open(ctx context.Context) (*remote.Account, error) {
 	service := a.service
 	return remote.ForAgent(ctx, remote.AgentOptions{
 		Server: service.settings.Relay, HTTP: service.options.HTTP, UserAgent: "shellsetu-mcp/" + service.options.Version,
-		Token: a.currentToken, KnownHosts: service.knownHosts,
+		Token: a.currentToken, KnownHosts: service.knownHostsOf(a.agent),
 	})
 }
 
@@ -299,13 +368,45 @@ func (a *agentSession) calls(next mcp.MethodHandler) mcp.MethodHandler {
 		if err := a.takeToken(call); err != nil {
 			return nil, err
 		}
-		started := a.service.options.Now()
-		result, err := next(ctx, method, req)
-		a.service.options.Logger.Info(logToolCall, "agent", a.agent, "tool", call.Params.Name, "target", targetOf(call.Params.Arguments),
-			"outcome", outcomeOf(result, err), "duration_ms", a.service.options.Now().Sub(started).Milliseconds())
-		return result, err
+		return a.tool(ctx, method, call, next)
 	}
 }
+
+// tool runs a tool call within the session's slots and logs it.
+func (a *agentSession) tool(ctx context.Context, method string, call *mcp.CallToolRequest, next mcp.MethodHandler) (mcp.Result, error) {
+	started := a.service.options.Now()
+	var result mcp.Result
+	var err error
+	outcome := outcomeRefused
+	select {
+	case a.slots <- struct{}{}:
+		result, err = next(ctx, method, call)
+		<-a.slots
+		outcome = outcomeOf(result, err)
+	default:
+		err = fmt.Errorf("too many tool calls at once in this session (at most %d); wait for one to end", cap(a.slots))
+	}
+	a.service.options.Logger.Info(logToolCall, "agent", a.agent, "tool", toolName(call.Params.Name), "target", targetOf(call.Params.Arguments),
+		"outcome", outcome, "duration_ms", a.service.options.Now().Sub(started).Milliseconds())
+	return result, err
+}
+
+// outcomeRefused is the outcome of a call over the session's limit.
+const outcomeRefused = "refused"
+
+// knownTools are the tools' names, logged as they are; any other name is logged as unknown.
+var knownTools = map[string]bool{"list_servers": true, "run_command": true, "read_file": true, "write_file": true}
+
+// toolName is name for the log: a tool's, or "unknown".
+func toolName(name string) string {
+	if knownTools[name] {
+		return name
+	}
+	return "unknown"
+}
+
+// logTargetLimit bounds the target in the log.
+const logTargetLimit = 256
 
 // takeToken keeps the call's verified token for the relay; one of another agent is refused (the SDK refuses it first).
 func (a *agentSession) takeToken(call *mcp.CallToolRequest) error {
@@ -328,6 +429,13 @@ func targetOf(arguments json.RawMessage) string {
 		Server string `json:"server"`
 	}
 	_ = json.Unmarshal(arguments, &named)
+	if len(named.Server) > logTargetLimit {
+		cut := logTargetLimit
+		for cut > 0 && !utf8.RuneStart(named.Server[cut]) {
+			cut--
+		}
+		return named.Server[:cut]
+	}
 	return named.Server
 }
 
@@ -342,10 +450,22 @@ func outcomeOf(result mcp.Result, err error) string {
 	return "ok"
 }
 
-// hostOf is a URL's host (with its port, as a Host header has it).
+// hostOf is the resource's host as canonicalHost writes it.
 func hostOf(resource string) string {
 	parsed, _ := url.Parse(resource)
-	return parsed.Host
+	return canonicalHost(parsed.Host, resource)
+}
+
+// canonicalHost is host (a Host header's) in lowercase, without the resource scheme's default port.
+func canonicalHost(host, resource string) string {
+	host = strings.ToLower(host)
+	switch {
+	case strings.HasPrefix(resource, "https://"):
+		return strings.TrimSuffix(host, ":443")
+	case strings.HasPrefix(resource, "http://"):
+		return strings.TrimSuffix(host, ":80")
+	}
+	return host
 }
 
 // Serve serves until ctx ends: TLS when the settings name a certificate, plain HTTP otherwise.
