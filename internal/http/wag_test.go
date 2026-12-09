@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
+
+	"github.com/cB-Sigma/oauth-wag/go/wag"
 
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/certs/kms"
@@ -297,12 +301,81 @@ func TestMalformedTokenRequests(t *testing.T) {
 	form = wagForm(strings.Repeat("a", 17<<10))
 	checkRefused(t, w, "an oversized assertion", form, http.StatusBadRequest, "invalid_request")
 	form = wagForm(good)
-	form.Add("resource", testResource)
+	form.Add("scope", "ssh")
+	form.Add("scope", "ssh")
 	checkRefused(t, w, "a repeated parameter", form, http.StatusBadRequest, "invalid_request")
+	form = wagForm(good)
+	form.Add("resource", testResource)
+	checkRefused(t, w, "a repeated resource", form, http.StatusBadRequest, "invalid_target")
+	form = wagForm(good)
+	form.Del("grant_type")
+	checkRefused(t, w, "no grant type", form, http.StatusBadRequest, "invalid_request")
 	checkNotAForm(t, w, good)
+	if logged := w.logs.String(); !strings.Contains(logged, "reason=request_invalid") || strings.Contains(logged, good) {
+		t.Errorf("malformed requests are not logged, or the grant is: %s", logged)
+	}
 }
 
-// checkNotAForm: a JSON body, or the grant in the query string, is not a token request.
+func TestTheResourceMustBeAnHTTPSURI(t *testing.T) {
+	w := newWAGWorld(t)
+	for _, resource := range []string{"http://relay.example.test/mcp", "relay.example.test/mcp", "/mcp", "https://relay.example.test/mcp#x",
+		"https://user@relay.example.test/mcp", "urn:example:mcp"} {
+		form := wagForm(w.issuer.Mint(devauth.Grant{}))
+		form.Set("resource", resource)
+		checkRefused(t, w, resource, form, http.StatusBadRequest, "invalid_target")
+	}
+}
+
+func TestAWAGRefusalsStatusFollowsItsCode(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{errors.New("unexpected"), http.StatusInternalServerError, "server_error"},
+		{&wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal}, http.StatusInternalServerError, "server_error"},
+		{&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonKeysUnavailable}, http.StatusServiceUnavailable, "temporarily_unavailable"},
+		{&wag.Error{Code: "invalid_grant", Reason: wag.ReasonExpired}, http.StatusBadRequest, "invalid_grant"},
+	} {
+		recorder := httptest.NewRecorder()
+		writeWAGRefusal(recorder, c.err)
+		body := map[string]any{}
+		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+		if recorder.Code != c.status || body["error"] != c.code {
+			t.Errorf("%v: %d %v, want %d %s", c.err, recorder.Code, body, c.status, c.code)
+		}
+	}
+}
+
+func TestOneIPv6NetworkSharesItsTokenLimit(t *testing.T) {
+	if limitKey("2001:db8:1:2::1") != limitKey("2001:db8:1:2:ffff::9") || limitKey("2001:db8:1:2::1") == limitKey("2001:db8:1:3::1") {
+		t.Fatal("IPv6 addresses are not counted per /64")
+	}
+	if limitKey("192.0.2.1") == limitKey("192.0.2.2") || limitKey("::ffff:192.0.2.1") != limitKey("192.0.2.1") {
+		t.Fatal("IPv4 addresses are not counted one by one")
+	}
+	limiter := tokenLimiter{per: 2}
+	now := time.Now()
+	if !limiter.allow(limitKey("2001:db8::1"), now) || !limiter.allow(limitKey("2001:db8::2"), now) || limiter.allow(limitKey("2001:db8::3"), now) {
+		t.Error("two addresses of one /64 do not share a bucket")
+	}
+	if !limiter.allow(limitKey("2001:db8:0:1::1"), now) {
+		t.Error("another /64 is refused")
+	}
+}
+
+func TestANewNetworkIsNeverRefusedForRoom(t *testing.T) {
+	limiter := tokenLimiter{per: 1}
+	now := time.Now()
+	for i := 0; i < maxTokenNetworks; i++ {
+		limiter.allow(fmt.Sprintf("2001:db8:%x::/64", i), now)
+	}
+	if !limiter.allow("192.0.2.1", now) || len(limiter.recent) > maxTokenNetworks {
+		t.Errorf("a newcomer was refused when the limiter was full (%d networks)", len(limiter.recent))
+	}
+}
+
+// checkNotAForm: a JSON body, or a query string, is not a token request.
 func checkNotAForm(t *testing.T, w *wagWorld, assertion string) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"grant_type": agentauth.GrantTypeJWTBearer, "assertion": assertion, "resource": testResource})
@@ -339,6 +412,9 @@ func TestTokenRequestsAreRateLimited(t *testing.T) {
 func TestTheMetadataAdvertisesTheWAGProfile(t *testing.T) {
 	w := newWAGWorld(t)
 	status, body := w.getJSON(t, agentauth.MetadataPath)
+	if types, ok := body["response_types_supported"].([]any); !ok || len(types) != 0 {
+		t.Errorf("response_types_supported = %v", body["response_types_supported"])
+	}
 	if status != http.StatusOK || body["issuer"] != testRelayIssuer || body["token_endpoint"] != testRelayIssuer+config.WAGTokenPath ||
 		body["jwks_uri"] != testRelayIssuer+agentauth.JWKSPath {
 		t.Fatalf("%d %v", status, body)
@@ -370,16 +446,30 @@ func TestWithoutWAGItsRoutesDoNotExist(t *testing.T) {
 		body := new(bytes.Buffer)
 		_, _ = body.ReadFrom(response.Body)
 		response.Body.Close()
-		if response.StatusCode == http.StatusOK && strings.Contains(body.String(), "token_endpoint") || strings.Contains(body.String(), `"keys"`) {
+		if response.StatusCode == http.StatusOK && (strings.Contains(body.String(), "token_endpoint") || strings.Contains(body.String(), `"keys"`)) {
 			t.Errorf("%s answers without WAG: %d %s", path, response.StatusCode, body)
+		}
+	}
+}
+
+func TestWithoutWAGTheWellKnownPathsReachTheWebAppAsBefore(t *testing.T) {
+	web := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>app</title>")}}
+	router := NewRouter(Deps{Web: web})
+	for _, path := range []string{agentauth.MetadataPath, agentauth.JWKSPath} {
+		routed, direct := httptest.NewRecorder(), httptest.NewRecorder()
+		router.ServeHTTP(routed, httptest.NewRequest(http.MethodGet, path, nil))
+		spa(web).ServeHTTP(direct, httptest.NewRequest(http.MethodGet, path, nil))
+		if routed.Code != direct.Code || routed.Body.String() != direct.Body.String() {
+			t.Errorf("%s: %d %q through the router, %d %q from the web app", path, routed.Code, routed.Body, direct.Code, direct.Body)
 		}
 	}
 }
 
 // fakeKeyService is a P-256 key in a stand-in key service whose public key can be withheld.
 type fakeKeyService struct {
-	key   *ecdsa.PrivateKey
-	ready chan struct{}
+	key      *ecdsa.PrivateKey
+	ready    chan struct{}
+	failSign bool
 }
 
 func (f *fakeKeyService) Name() string      { return config.KeySourceAWS }
@@ -395,7 +485,44 @@ func (f *fakeKeyService) PublicKey(context.Context) (kms.Key, error) {
 }
 
 func (f *fakeKeyService) Sign(_ context.Context, _ kms.Scheme, digest []byte) ([]byte, error) {
+	if f.failSign {
+		return nil, errors.New("the key service refused to sign")
+	}
 	return ecdsa.SignASN1(rand.Reader, f.key, digest)
+}
+
+func TestAGrantUsedForATokenThatCouldNotBeSignedSaysToGetANewOne(t *testing.T) {
+	issuer, _ := devauth.NewWAGIssuer(testWIP, testRelayIssuer)
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	service := &fakeKeyService{key: key, ready: make(chan struct{}), failSign: true}
+	close(service.ready)
+	w := startWAGWorld(t, issuer, wagSettings(t, issuer, config.RelaySigningKey{Source: config.KeySourceAWS, Ref: service.Reference()}), service)
+	deadline := time.Now().Add(5 * time.Second)
+	for status := 0; status != http.StatusOK && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		status, _ = w.getJSON(t, agentauth.JWKSPath)
+	}
+	status, body := w.exchange(t, wagForm(issuer.Mint(devauth.Grant{})))
+	if status != http.StatusServiceUnavailable || body["error"] != "temporarily_unavailable" || !strings.Contains(body["error_description"].(string), "present a new one") {
+		t.Errorf("%d %v", status, body)
+	}
+}
+
+func TestTheTokensTenantIsThePinnedOne(t *testing.T) {
+	issuer, _ := devauth.NewWAGIssuer(testWIP, testRelayIssuer)
+	settings := wagSettings(t, issuer, config.RelaySigningKey{})
+	var registration map[string]any
+	_ = json.Unmarshal(settings.Registrations[0], &registration)
+	delete(registration, "tenant")
+	settings.Registrations[0], _ = json.Marshal(registration)
+	w := startWAGWorld(t, issuer, settings, nil)
+	status, body := w.exchange(t, wagForm(issuer.Mint(devauth.Grant{Claims: map[string]any{"tenant": "chosen-by-the-agent"}})))
+	if status != http.StatusOK {
+		t.Fatalf("%d %v", status, body)
+	}
+	_, claims := verifiedToken(t, w, body["access_token"].(string))
+	if wag, _ := claims["wag"].(map[string]any); wag["tenant"] != "" {
+		t.Errorf("an unpinned tenant claim reached the token: %v", wag)
+	}
 }
 
 func TestAKeyServiceKeyIsWaitedFor(t *testing.T) {
