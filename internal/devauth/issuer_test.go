@@ -86,3 +86,53 @@ func TestTheUserCookieSignsInAnotherPerson(t *testing.T) {
 		}
 	}
 }
+
+// TestRedirectsGoOnlyWhereTheyMay: a native client's redirect must be http on 127.0.0.1 and a port, with nothing that
+// moves it to another host; the page's goes to its registered address; sign-out returns only to that address.
+func TestRedirectsGoOnlyWhereTheyMay(t *testing.T) {
+	issuer, err := NewIssuer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(issuer.Handler())
+	t.Cleanup(server.Close)
+	issuer.URL, issuer.RedirectURI, issuer.CLIClientID = server.URL, "http://page.example/", "cli"
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(path string) (int, string) {
+		t.Helper()
+		response, err := client.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response.StatusCode, response.Header.Get("Location")
+	}
+	authorize := func(clientID, redirect string) string {
+		return "/authorize?" + url.Values{"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"},
+			"scope": {"openid"}, "code_challenge": {strings.Repeat("c", 43)}, "code_challenge_method": {"S256"}, "state": {"s"}}.Encode()
+	}
+	for _, redirect := range []string{"http://127.0.0.1:@elsewhere.example/", "http://127.0.0.1:1@elsewhere.example/",
+		"http://127.0.0.1:/x", "http://127.0.0.1:0/x", "http://127.0.0.1:65536/x", "https://127.0.0.1:8000/x",
+		"http://127.0.0.1.elsewhere.example:80/", "http://127.0.0.1:8000/x#f", "http://localhost:8000/x"} {
+		if status, location := get(authorize("cli", redirect)); status != http.StatusBadRequest {
+			t.Errorf("native redirect %q: %d %q", redirect, status, location)
+		}
+	}
+	status, location := get(authorize("cli", "http://127.0.0.1:8000/callback?keep=1"))
+	back, _ := url.Parse(location)
+	if status != http.StatusFound || back.Host != "127.0.0.1:8000" || back.Path != "/callback" || back.Query().Get("keep") != "1" || back.Query().Get("code") == "" {
+		t.Errorf("native sign-in: %d %q", status, location)
+	}
+	status, location = get(authorize(issuer.ClientID, "http://page.example/"))
+	if back, _ := url.Parse(location); status != http.StatusFound || back.Host != "page.example" || back.Query().Get("code") == "" {
+		t.Errorf("page sign-in: %d %q", status, location)
+	}
+	if status, location := get("/logout?post_logout_redirect_uri=" + url.QueryEscape("http://page.example/")); status != http.StatusFound || location != "http://page.example/" {
+		t.Errorf("sign-out to the page: %d %q", status, location)
+	}
+	for _, back := range []string{"https://elsewhere.example/", "//elsewhere.example/", ""} {
+		if status, location := get("/logout?post_logout_redirect_uri=" + url.QueryEscape(back)); status != http.StatusOK || location != "" {
+			t.Errorf("sign-out to %q: %d %q", back, status, location)
+		}
+	}
+}

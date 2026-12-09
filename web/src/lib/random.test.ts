@@ -33,3 +33,34 @@ describe("randomToken", () => {
 		expect(randomToken(0)).toBe("");
 	});
 });
+
+describe("randomInt across the range", () => {
+	it("stays in range for powers of two, their neighbours and 2^32", () => {
+		for (const max of [1, 2, 3, 4, 5, 255, 256, 257, 2 ** 31 - 1, 2 ** 31, 2 ** 31 + 1, 2 ** 32 - 1, 2 ** 32]) {
+			for (let i = 0; i < 200; i++) {
+				const n = randomInt(max);
+				expect(Number.isInteger(n) && n >= 0 && n < max).toBe(true);
+			}
+		}
+	});
+
+	it("reaches the upper half for a max above 2^31", () => {
+		let high = false;
+		for (let i = 0; i < 200 && !high; i++) high = randomInt(2 ** 32) >= 2 ** 31;
+		expect(high).toBe(true);
+	});
+
+	it("is close to even over a small max", () => {
+		const counts = [0, 0, 0, 0, 0, 0];
+		for (let i = 0; i < 60000; i++) counts[randomInt(6)]++;
+		for (const count of counts) expect(Math.abs(count - 10000)).toBeLessThan(600);
+	});
+});
+
+describe("randomFraction spread", () => {
+	it("covers both halves of [0, 1) and varies", () => {
+		const values = Array.from({ length: 2000 }, () => randomFraction());
+		expect(values.some((f) => f < 0.5) && values.some((f) => f >= 0.5)).toBe(true);
+		expect(new Set(values).size).toBe(values.length);
+	});
+});
