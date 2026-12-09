@@ -37,6 +37,9 @@ func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
 func runMCP(ctx context.Context, args []string, _, errOut io.Writer) error {
+	if len(args) > 0 && args[0] == "serve" {
+		return runMCPServe(ctx, args[1:], errOut)
+	}
 	flags := newFlags("mcp", "[--server URL] --allow <patterns> [--read-only] [--user name] [--identity file] [--config file]", errOut)
 	server := serverFlag(flags)
 	var allow listFlag

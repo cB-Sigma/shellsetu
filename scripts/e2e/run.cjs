@@ -13,7 +13,8 @@
 // Each of those two groups ends on a relay of its own whose servers are found in that fake mesh (discovery).
 // That of ai.cjs covers AI suggestions, with a fake AI service; that of ports.cjs servers on other ports than 22 (SSH_TARGETS
 // with a port, and connections of a person's own typed with one) and a port that does not answer as SSH; that of
-// background.cjs a session in a tab that is hidden, throttled and frozen, in a Chromium of its own.
+// background.cjs a session in a tab that is hidden, throttled and frozen, in a Chromium of its own; that of wag.cjs the
+// remote MCP service (`shellsetu mcp serve --http`) for a relay's own agents (WAG), used by an MCP client.
 // Run with `make e2e`, which builds everything first. Prints one line per check and exits 1 if any failed.
 //
 //   E2E_ONLY=files,transfers   run only these groups (names are the keys of `groups` below)
@@ -217,7 +218,7 @@ async function main() {
 		return app;
 	};
 
-	const groups = { ...require("./stages.cjs"), ...require("./signedin.cjs"), ...require("./password.cjs"), ...require("./keychain.cjs"), ...require("./personal.cjs"), ...require("./relaysigning.cjs"), ...require("./suggestions.cjs"), ...require("./keychainlocal.cjs"), ...require("./keychainaws.cjs"), ...require("./keychaingcp.cjs"), ...require("./mobile.cjs"), ...require("./mesh.cjs"), ...require("./tailscale.cjs"), ...require("./ai.cjs"), ...require("./ports.cjs"), ...require("./background.cjs") };
+	const groups = { ...require("./stages.cjs"), ...require("./signedin.cjs"), ...require("./password.cjs"), ...require("./keychain.cjs"), ...require("./personal.cjs"), ...require("./relaysigning.cjs"), ...require("./suggestions.cjs"), ...require("./keychainlocal.cjs"), ...require("./keychainaws.cjs"), ...require("./keychaingcp.cjs"), ...require("./mobile.cjs"), ...require("./mesh.cjs"), ...require("./tailscale.cjs"), ...require("./ai.cjs"), ...require("./ports.cjs"), ...require("./background.cjs"), ...require("./wag.cjs") };
 	const only = (process.env.E2E_ONLY || "").split(",").filter(Boolean);
 	try {
 		for (const [name, run] of Object.entries(groups)) {

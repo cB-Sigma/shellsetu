@@ -1255,7 +1255,8 @@ shellsetu forget-host web-1                    # [web-1]:2222 on port 2222; addr
 
 `shellsetu mcp` serves the [Model Context Protocol](https://modelcontextprotocol.io) on standard input and output, with
 the official Go SDK ([`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)
-v1.9.0; Apache-2.0, with older contributions under MIT). An MCP client starts it as a command:
+v1.9.0; Apache-2.0, with older contributions under MIT). An MCP client starts it as a command (for agents on a
+platform, which reach a remote MCP server over HTTP instead, see [The remote MCP service](#the-remote-mcp-service)):
 
 ```json
 {
@@ -1600,9 +1601,77 @@ people's names). What the people's Vault role or step-ca provisioner grant from 
 the people's reach there too, for example by a prefix such as `agent-` that no person's name has and the people's
 role does not allow, and a CA of the agents' own.
 
-The remote MCP server that agents reach (a service of its own that uses the relay as the command-line client does)
-comes in the next release. The settings are in [Environment variables](#environment-variables) under `WAG_*`, and
-the log lines in [LOGS.md](LOGS.md).
+#### The remote MCP service
+
+Agents on a platform (Claude Managed Agents, Claude Tag) reach SSH through a remote MCP server: `shellsetu mcp serve
+--http`, from the same `shellsetu` binary as the command-line client. It is a service of its own, never part of the
+relay, which stays a carrier of encrypted SSH. It offers the same four tools as `shellsetu mcp` (`list_servers`,
+`run_command`, `read_file`, `write_file`), with the same limits, over MCP's streamable HTTP, to the relay's own agents
+only:
+
+```sh
+shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
+  --resource https://mcp.example.com/mcp --tls-cert /tls/cert.pem --tls-key /tls/key.pem
+```
+
+- **The resource.** `--resource` is the service's canonical URL (https, lowercase host, no query, fragment or
+  trailing slash); MCP is served at its path. It must be one of the `resources` of the agents' registration in
+  `WAG_CONFIG`: the relay issues access tokens for it, and only for agents of that registration.
+- **The authorization server** is the relay: `--authorization-server` is its issuer identifier,
+  `https://PUBLIC_HOST`, which is the default when `--relay` is that address. `--relay` is where the service reaches
+  the relay (an address inside the platform's network is fine); the service checks that the relay's metadata names
+  that issuer before it trusts the relay's keys.
+- **Its metadata** (RFC 9728) is at `/.well-known/oauth-protected-resource` and, for a resource with a path, at that
+  path after it (`/.well-known/oauth-protected-resource/mcp`): `resource`, `authorization_servers` (the relay),
+  `bearer_methods_supported` (`header`) and `resource_name` (`--name`, default ShellSetu).
+- **Each request** carries the relay's access token as `Authorization: Bearer` (never in the address, which is
+  refused). The service checks it against the relay's key set (fetched from the relay, kept, and fetched again,
+  at most every 30 s, for a key it does not know): ES256, type `at+jwt`, issued by the relay, this resource as its
+  only audience, within its time, and one of the relay's agents (`sub` `wag:<name>`, its `agent` and its
+  registration). Otherwise it answers 401 with `WWW-Authenticate: Bearer resource_metadata="<the metadata's
+  address>"`, and `error="invalid_token"` when a token was given, which is how an MCP client finds the relay.
+- **Toward the relay** the service presents the same access token on the agent API, which checks it again with
+  the agent's mapping: the servers it lists, the tickets and the certificate for its principal. This is not the
+  token passthrough MCP forbids (a server handing on a token meant for itself to another service): the relay issued
+  the token, for a resource it lists itself for the agent's registration, and is the one that decides what the
+  agent may do; the service is one of the relay's own resources and holds no authority of its own.
+- **Sessions.** Each MCP session belongs to the agent whose token opened it; a token of another agent cannot use it.
+  Per session the service makes a key in memory, has the relay sign it for the agent (`clientKind` `agent`), and
+  gets a ticket per connection, exactly as the command-line client does; it logs in as the certificate's one
+  principal. Keys, certificates and tokens are never written or logged. Host keys are trusted from
+  `--known-hosts` (a known hosts file of shellsetu's, read once) and, with `--accept-new-host-keys`, the first time
+  the process sees a server's key, in memory only.
+- **Limits.** `--max-sessions` (64) and `--max-sessions-per-agent` (4) at once (more is 429), `--max-body` (8 MiB),
+  `--idle-timeout` (10m) and `--session-timeout` (1h). `--read-only` is as `shellsetu mcp --read-only`.
+- **TLS.** `--tls-cert` and `--tls-key` serve TLS; `--behind-tls` serves plain HTTP when a proxy in front terminates
+  TLS (it must pass the `Host` header on: the service answers only for its resource's host, 421 otherwise). Without
+  either it refuses to listen on anything but a loopback address.
+- One line per tool call (`mcp tool call`: agent, tool, server, outcome, duration; never what a call carried or
+  returned), as JSON on standard error ([LOGS.md](LOGS.md)).
+
+Every flag has an environment variable for a container's settings: `SHELLSETU_MCP_LISTEN` (`--http`),
+`SHELLSETU_MCP_RELAY` (else `SHELLSETU_SERVER`), `SHELLSETU_MCP_RESOURCE`, `SHELLSETU_MCP_AUTHORIZATION_SERVER`,
+`SHELLSETU_MCP_NAME`, `SHELLSETU_MCP_TLS_CERT`, `SHELLSETU_MCP_TLS_KEY`, `SHELLSETU_MCP_BEHIND_TLS`,
+`SHELLSETU_MCP_MAX_SESSIONS`, `SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT`, `SHELLSETU_MCP_MAX_BODY`,
+`SHELLSETU_MCP_IDLE_TIMEOUT`, `SHELLSETU_MCP_SESSION_TIMEOUT`, `SHELLSETU_MCP_READ_ONLY`, `SHELLSETU_MCP_KNOWN_HOSTS`
+and `SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS`; a flag given wins.
+
+**Pointing the platform at it.** On the agent's platform, add a remote MCP server whose URL is the resource
+(`https://mcp.example.com/mcp`). The platform's MCP client finds the relay from the 401 and the metadata, presents
+the agent's Workload Authorization Grant at the relay's token endpoint for that resource, and uses the access token
+it gets. The registration in `WAG_CONFIG` names the platform as issuer (its keys, the tenant pin) and lists the
+resource; an entry in `agents` maps the agent to its principal and servers.
+
+**Deploying it** (for whoever runs the platform's containers; the image and manifests are theirs): one more
+service, separate from the relay, running the `shellsetu` binary (`make cli` builds it for Linux, macOS and Windows,
+amd64 and arm64) with `mcp serve` and the settings above. It needs outbound HTTPS to the relay (its API and
+`/.well-known/` routes, and the WebSocket the SSH sessions go through), an inbound HTTPS address for the platform
+(its own TLS or a proxy's), no volume (it writes nothing; `--known-hosts`, if used, is a read-only file), and no
+secret beyond the TLS key: tokens arrive with each request. One replica serves its sessions in memory; behind
+several, the load balancer must keep a session on one replica (by the `Mcp-Session-Id` header).
+
+The relay's settings are in [Environment variables](#environment-variables) under `WAG_*`, and the log lines in
+[LOGS.md](LOGS.md).
 
 ## Run locally
 

@@ -57,6 +57,8 @@ type Options struct {
 	AcceptNewHostKeys bool
 	// Log receives one line per call (standard error).
 	Log io.Writer
+	// ServerOptions, when set, are the MCP server's own (the remote service's session hooks); nil: the defaults.
+	ServerOptions *mcp.ServerOptions
 }
 
 // Server is the MCP server's state: the account, opened once and kept (with its certificate) across calls.
@@ -70,9 +72,10 @@ type Server struct {
 
 // The tools' names, also the messages of their log lines.
 const (
-	toolRunCommand = "run_command"
-	toolReadFile   = "read_file"
-	toolWriteFile  = "write_file"
+	ToolListServers = "list_servers"
+	toolRunCommand  = "run_command"
+	toolReadFile    = "read_file"
+	toolWriteFile   = "write_file"
 )
 
 // logServer is the log key that names the server a call is for.
@@ -87,11 +90,12 @@ func New(options Options) *mcp.Server {
 		options.Log = io.Discard
 	}
 	s := &Server{options: options, logger: slog.New(slog.NewTextHandler(options.Log, nil))}
-	server := mcp.NewServer(&mcp.Implementation{Name: "shellsetu", Version: options.Version}, nil)
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "list_servers",
-		Description: "Lists the SSH servers the signed-in person may open through ShellSetu, with whether this MCP server allows the agent to use each (the person allows servers with --allow)." + untrusted,
-	}, guarded(s.logger, filesWait, s.listServers, notCompleted))
+	server := mcp.NewServer(&mcp.Implementation{Name: "shellsetu", Version: options.Version}, options.ServerOptions)
+	listing := "Lists the SSH servers the signed-in person may open through ShellSetu, with whether this MCP server allows the agent to use each (the person allows servers with --allow)."
+	if options.Guard.AllListed {
+		listing = "Lists the SSH servers this agent may use through ShellSetu: those its mapping at the relay allows."
+	}
+	mcp.AddTool(server, &mcp.Tool{Name: ToolListServers, Description: listing + untrusted}, guarded(s.logger, filesWait, s.listServers, notCompleted))
 	mcp.AddTool(server, &mcp.Tool{
 		Name: toolRunCommand,
 		Description: "Runs one shell command on a server, in a new SSH connection without a terminal, and returns its standard output and standard error (each at most 64 KiB, with a truncated flag) and its exit code. " +
@@ -231,7 +235,7 @@ type ListOutput struct {
 }
 
 func (s *Server) listServers(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, ListOutput, error) {
-	s.logger.Info("list_servers")
+	s.logger.Info(ToolListServers)
 	account, err := s.accountFor(ctx)
 	if err != nil {
 		return nil, ListOutput{}, err
