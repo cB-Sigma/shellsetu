@@ -31,7 +31,7 @@ type Issuer struct {
 	// UserCookie, when set, names a cookie on the issuer's origin that picks who signs in instead of User, for that
 	// browser only: the end-to-end suite signs a second person in from a second browser context with it.
 	UserCookie string
-	// ClientID is the page's client ID and RedirectURI the one redirect it accepts ("" accepts any).
+	// ClientID is the page's client ID and RedirectURI the one redirect it accepts ("": the page cannot sign in).
 	ClientID    string
 	RedirectURI string
 	// Lifetime is how long the tokens last (default one hour).
@@ -297,16 +297,13 @@ func (i *Issuer) nativeClient(client string) bool {
 }
 
 // redirectTarget is where authorize sends the browser back to: a native client's loopback address, rebuilt from the
-// parts loopbackRedirect checked; the page's registered redirect where there is one (authorizeProblem has checked the
-// request names it), and the address the request names where none is registered (RedirectURI "" accepts any).
+// parts loopbackRedirect checked, or the page's registered redirect (authorizeProblem has checked the request names
+// it). Never an address the request alone chose.
 func (i *Issuer) redirectTarget(client, redirect string) (*url.URL, bool) {
 	if i.nativeClient(client) {
 		return loopbackRedirect(redirect)
 	}
-	if i.RedirectURI != "" {
-		redirect = i.RedirectURI
-	}
-	back, err := url.Parse(redirect)
+	back, err := url.Parse(i.RedirectURI)
 	return back, err == nil
 }
 
@@ -321,7 +318,7 @@ func loopbackRedirect(redirect string) (*url.URL, bool) {
 	if err != nil || port == 0 {
 		return nil, false
 	}
-	return &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.FormatUint(port, 10), Path: u.Path, RawQuery: u.RawQuery}, true
+	return &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.FormatUint(port, 10), Path: u.Path, RawPath: u.RawPath, RawQuery: u.RawQuery}, true
 }
 
 func isLoopbackRedirect(redirect string) bool {
@@ -337,7 +334,7 @@ func (i *Issuer) authorizeProblem(query url.Values) string {
 		return "unknown client_id"
 	case i.nativeClient(client) && !isLoopbackRedirect(redirect):
 		return "the command-line client's redirect_uri must be a loopback address"
-	case client == i.ClientID && (redirect == "" || (i.RedirectURI != "" && redirect != i.RedirectURI)):
+	case client == i.ClientID && (i.RedirectURI == "" || redirect != i.RedirectURI):
 		return "redirect_uri is not registered"
 	case query.Get("response_type") != "code":
 		return "response_type must be code"
