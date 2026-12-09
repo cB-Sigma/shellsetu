@@ -117,26 +117,83 @@ browser tab                                    ShellSetu                        
 
 ## Quick start
 
-Run the image and name the servers it may reach (`name=host` or `name=host:port`, comma-separated):
+Everything below uses the published release, **0.1.0**: nothing to build. (To build it yourself, see
+[Build from source / development](#build-from-source--development).)
+
+### Run the relay (container image)
+
+The relay is one image, `ghcr.io/cb-sigma/shellsetu`, for linux/amd64 and linux/arm64. Each release is tagged `:X.Y.Z`,
+`:X.Y` and `:latest`; pin a version. Run it and name the servers it may reach (`name=host` or `name=host:port`,
+comma-separated):
 
 ```sh
 docker run --rm -p 8080:8080 \
   -e PUBLIC_HOST=localhost:8080 \
   -e SSH_TARGETS=web-1=192.0.2.10,db-1=192.0.2.20:2222 \
-  ghcr.io/cb-sigma/shellsetu:latest
+  ghcr.io/cb-sigma/shellsetu:0.1.0
+```
+
+Or with Docker Compose (`compose.yaml`, then `docker compose up -d`):
+
+```yaml
+services:
+  shellsetu:
+    image: ghcr.io/cb-sigma/shellsetu:0.1.0
+    ports: ["8080:8080"]
+    read_only: true
+    environment:
+      PUBLIC_HOST: localhost:8080
+      SSH_TARGETS: web-1=192.0.2.10,db-1=192.0.2.20:2222
 ```
 
 Open <http://localhost:8080>, import a private key (and its certificate, if your servers use one) or log in with a
 password, and pick a server. Without sign-in anyone who can reach the page can use the relay to reach those servers'
-SSH ports, so run it where only the intended people can reach it, or switch sign-in on.
+SSH ports, so run it where only the intended people can reach it, or switch sign-in on. For a real deployment (TLS in
+front, sign-in, certificates, Kubernetes), follow [Set it up](docs/getting-started/set-it-up.md).
 
-From source, with Go 1.27 and Node 24.22.1 or newer:
+### Install the command-line client
+
+`shellsetu` (SSH client and MCP server) is a separate binary, not in the image. Each
+[GitHub release](https://github.com/cb-sigma/shellsetu/releases) has it for Linux, macOS and Windows on amd64 and
+arm64, with a `checksums.txt`:
+
+```sh
+VERSION=0.1.0
+OS=linux        # or darwin
+ARCH=amd64      # or arm64
+curl -fsSLO "https://github.com/cb-sigma/shellsetu/releases/download/v${VERSION}/shellsetu_${VERSION}_${OS}_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/cb-sigma/shellsetu/releases/download/v${VERSION}/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt     # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+tar -xzf "shellsetu_${VERSION}_${OS}_${ARCH}.tar.gz" shellsetu
+sudo install -m 0755 shellsetu /usr/local/bin/shellsetu
+```
+
+On Windows, download `shellsetu_<version>_windows_<arch>.zip` and check it against `checksums.txt` the same way
+([details](docs/terminal-and-agents/cli.md#install)). With Go 1.27 or newer, `go install` works too (it reports its
+version as `dev`):
+
+```sh
+go install github.com/cb-sigma/shellsetu/cmd/shellsetu@v0.1.0
+```
+
+Features added since the last release, such as `shellsetu mcp serve` for [AI agents with WAG](docs/GUIDE.md#ai-agents-with-wag),
+are in the next release; until then they need a build from `main` (`go install github.com/cb-sigma/shellsetu/cmd/shellsetu@main`
+for the client, or the build below for the relay).
+
+## Build from source / development
+
+For working on ShellSetu itself, with Go 1.27 and Node 24.22.1 or newer:
 
 ```sh
 make build                                          # SSH client, web app, then bin/server
 go run ./scripts/devsshd -port 2222 -dir /tmp/devsshd &
 SSH_TARGETS=dev=127.0.0.1:2222 ./bin/server         # open http://127.0.0.1:8080, import /tmp/devsshd/id_ed25519*
+make cli                                            # bin/shellsetu-<os>-<arch>[.exe] for all six platforms
+make docker                                         # the image, as the release builds it
 ```
+
+`make lint`, `make test` and `make e2e` are the checks CI runs; [CONTRIBUTING.md](CONTRIBUTING.md) and
+[docs/GUIDE.md](docs/GUIDE.md#build-test-lint) have the rest.
 
 ## Documentation
 
