@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
 	"github.com/cB-Sigma/oauth-wag/go/wag"
 
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
@@ -69,19 +70,61 @@ func (e *wagEndpoints) token(w http.ResponseWriter, req *http.Request) {
 		respond.JSON(w, http.StatusBadRequest, refusal)
 		return
 	}
-	token, err := e.authority.Exchange(req.Context(), form.assertion, form.resource, form.scope)
-	if err != nil {
-		writeWAGRefusal(w, err)
+	// The grant's type alone decides which path takes it, never a fallback: an ID-JAG on the people's path, a WAG
+	// (or anything else, which the WAG path refuses as malformed) on the agents'.
+	if idjag.Dispatch(form.assertion) == "idjag" {
+		e.personToken(w, req, form)
 		return
 	}
+	token, err := e.authority.Exchange(req.Context(), form.assertion, form.resource, form.scope)
+	if err != nil {
+		writeWAGRefusal(w, err, "")
+		return
+	}
+	writeToken(w, token)
+}
+
+// writeToken answers an issued access token: never a refresh token.
+func writeToken(w http.ResponseWriter, token agentauth.Token) {
 	respond.JSON(w, http.StatusOK, tokenResponse{AccessToken: token.AccessToken, TokenType: "Bearer", ExpiresIn: token.ExpiresIn, Scope: token.Scope})
 }
 
-// tokenRequest is what a token request asks for.
+// personToken exchanges an ID-JAG, presented by an authenticated client, for an access token for its person via
+// that client.
+func (e *wagEndpoints) personToken(w http.ResponseWriter, req *http.Request, form tokenRequest) {
+	request := agentauth.PersonRequest{Assertion: form.assertion, Form: form.values, Authorization: req.Header.Get("Authorization"),
+		Resource: form.resource, Scope: form.scope, DPoP: req.Header.Get("DPoP") != ""}
+	request.BasicUser, request.BasicSecret, request.BasicGiven = basicClient(req)
+	token, err := e.authority.ExchangeForPerson(req.Context(), request)
+	if err != nil {
+		challenge, _ := agentauth.ClientRefusal(err, request)
+		writeWAGRefusal(w, err, challenge)
+		return
+	}
+	writeToken(w, token)
+}
+
+// basicClient is the client and secret of an Authorization: Basic header, each form-urlencoded as RFC 6749 §2.3.1
+// says; given reports whether the header was Basic at all.
+func basicClient(req *http.Request) (string, string, bool) {
+	user, secret, ok := req.BasicAuth()
+	if !ok {
+		return "", "", false
+	}
+	decodedUser, errUser := url.QueryUnescape(user)
+	decodedSecret, errSecret := url.QueryUnescape(secret)
+	if errUser != nil || errSecret != nil {
+		return user, "", true
+	}
+	return decodedUser, decodedSecret, true
+}
+
+// tokenRequest is what a token request asks for, and the whole form (client authentication reads it).
 type tokenRequest struct {
 	assertion string
 	resource  string
 	scope     *string
+	values    url.Values
 }
 
 // tokenForm reads the token request: a form in the body (never a query string, so that no grant sits in an address
@@ -102,7 +145,7 @@ func tokenForm(w http.ResponseWriter, req *http.Request) (tokenRequest, *oauthEr
 	case len(form.Get(formAssertion)) > wag.MaxAssertionBytes:
 		return tokenRequest{}, &oauthError{errorInvalidRequest, "assertion is too large"}
 	}
-	request := tokenRequest{assertion: form.Get(formAssertion), resource: form.Get("resource")}
+	request := tokenRequest{assertion: form.Get(formAssertion), resource: form.Get("resource"), values: form}
 	if form.Has("scope") {
 		scope := form.Get("scope")
 		request.scope = &scope
@@ -136,15 +179,19 @@ func postedForm(w http.ResponseWriter, req *http.Request) (url.Values, *oauthErr
 
 // writeWAGRefusal answers a refused grant with its OAuth error: 503 temporarily_unavailable when an issuer's keys,
 // the replay store or the relay's signing key could not be used (the caller may try again), 500 server_error when
-// the relay failed otherwise, 400 for anything about the request or the grant.
-func writeWAGRefusal(w http.ResponseWriter, err error) {
+// the relay failed otherwise, 401 invalid_client (with challenge, when Basic was tried) for a client that is not
+// authenticated, 400 for anything else about the request or the grant.
+func writeWAGRefusal(w http.ResponseWriter, err error, challenge string) {
 	refusal := wag.AsError(err)
-	status := http.StatusBadRequest
-	switch refusal.Code {
-	case wag.CodeTemporarilyUnavailable:
-		status = http.StatusServiceUnavailable
-	case wag.CodeServerError:
+	status := refusal.StatusCode()
+	switch {
+	case refusal.Code == wag.CodeServerError:
 		status = http.StatusInternalServerError
+	case refusal.Code == wag.CodeInvalidClient && status == http.StatusBadRequest:
+		status = http.StatusUnauthorized
+	}
+	if challenge != "" && status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", challenge)
 	}
 	respond.JSON(w, status, oauthError{refusal.Code, refusal.ErrorDescription()})
 }

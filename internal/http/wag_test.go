@@ -343,7 +343,7 @@ func TestAWAGRefusalsStatusFollowsItsCode(t *testing.T) {
 		{&wag.Error{Code: "invalid_grant", Reason: wag.ReasonExpired}, http.StatusBadRequest, "invalid_grant"},
 	} {
 		recorder := httptest.NewRecorder()
-		writeWAGRefusal(recorder, c.err)
+		writeWAGRefusal(recorder, c.err, "")
 		body := map[string]any{}
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 		if recorder.Code != c.status || body["error"] != c.code {

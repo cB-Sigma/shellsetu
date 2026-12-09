@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -225,7 +226,7 @@ func (s *Service) admitted(next http.Handler) http.Handler {
 		info := auth.TokenInfoFromContext(req.Context())
 		session, refusal := s.admit(info)
 		if session == nil {
-			s.options.Logger.Info(logSessionRefused, "agent", info.UserID, "reason", refusal)
+			s.options.Logger.Info(logSessionRefused, append(whoFields(info), "reason", refusal)...)
 			w.Header().Set("Retry-After", strconv.Itoa(int(pendingGrace.Seconds())))
 			http.Error(w, "too many sessions at once ("+refusal+"); close one or try again later", http.StatusTooManyRequests)
 			return
@@ -308,7 +309,7 @@ func (s *Service) admit(info *auth.TokenInfo) (*agentSession, string) {
 	case mine >= s.settings.MaxSessionsPerAgent:
 		return nil, refusedAgent
 	}
-	session := &agentSession{service: s, agent: info.UserID, created: now, slots: make(chan struct{}, s.settings.MaxConcurrentCalls)}
+	session := &agentSession{service: s, agent: info.UserID, who: whoFields(info), created: now, slots: make(chan struct{}, s.settings.MaxConcurrentCalls)}
 	s.sessions[session] = true
 	return session, ""
 }
@@ -355,7 +356,9 @@ func (s *Service) serverFor(req *http.Request) *mcp.Server {
 type agentSession struct {
 	service *Service
 	// agent is the token's subject, wag:<name>; the SDK lets only a token with the same subject use the session.
-	agent   string
+	agent string
+	// who names the session's holder in the log: the agent, or the person and their client.
+	who     []any
 	created time.Time
 	// slots bound the tool calls running at once in the session (MaxConcurrentCalls).
 	slots chan struct{}
@@ -460,8 +463,8 @@ func (a *agentSession) tool(ctx context.Context, method string, call *mcp.CallTo
 	default:
 		err = fmt.Errorf("too many tool calls at once in this session (at most %d); wait for one to end", cap(a.slots))
 	}
-	a.service.options.Logger.Info(logToolCall, "agent", a.agent, "tool", toolName(call.Params.Name), "target", targetOf(call.Params.Arguments),
-		"outcome", outcome, "duration_ms", a.service.options.Now().Sub(started).Milliseconds())
+	a.service.options.Logger.Info(logToolCall, append(slices.Clip(a.who), "tool", toolName(call.Params.Name), "target", targetOf(call.Params.Arguments),
+		"outcome", outcome, "duration_ms", a.service.options.Now().Sub(started).Milliseconds())...)
 	return result, err
 }
 

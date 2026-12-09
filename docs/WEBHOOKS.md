@@ -179,6 +179,7 @@ identification line (an sshd at `MaxStartups`) has neither; one that closed afte
 | `clientKind` | string | no | with sign-in: what the client said it is, `browser`, `cli` or `agent`. A claim, not proof (GUIDE.md, "Agents") |
 | `credentialKind` | string | no | with sign-in: `agent` when the session is held to the agent policy because of its credential (the agent app's token, `OIDC_AGENT_CLIENT_ID`), else `person`. A session with `clientKind` `agent` and `credentialKind` `person` is an agent by its client's word, signed in as the person |
 | `agentPrincipal` | string | no | the server principal an agent's certificate was signed for, where a certificate issuer has an agent path. Not sent by this version |
+| `viaClient` | string | no | for a person acting through a client (ID-JAG): the client's ID; `user` is the person |
 | `subject` | string | **yes** | for an agent's session: the person's stable ID at the issuer (`oid` at Entra ID, `sub` elsewhere), which does not change when the sign-in address (`user`) does |
 | `dialAddress` | string | no | for a session whose server's addresses were pinned at ticket time (an agent's, with `AGENT_ALLOWED_NETWORKS`, and any session on a port the person chose): the address dialled, which may differ from `target.host` (a DNS name) |
 | `start` | string | no | when the session opened, RFC 3339 UTC |
@@ -219,6 +220,7 @@ Sent when the relay had a certificate signed (`POST /api/v1/certificates`; where
 | Field of `certificate` | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `user` | string | **yes** | who it was issued to |
+| `viaClient` | string | no | for a person acting through a client (ID-JAG): the client's ID |
 | `serial` | string | no | its serial, canonical decimal |
 | `fingerprint` | string | no | its key's fingerprint, `SHA256:…` |
 | `validBefore` | string | no | when it expires, RFC 3339 UTC |

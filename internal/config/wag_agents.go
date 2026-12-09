@@ -244,23 +244,35 @@ func exactMembers(contents []byte, allowed map[string]bool) bool {
 // login tokens with Vault, OpenBao or step-ca, and Vault's agent mount, role and sign path, each its own, never the
 // people's. Nil with the relay's own CA or none.
 func (l *loader) wagCertificates(access Access, problems *problemList) *WAGCertificates {
+	return l.issuerLogin(access, loginKeys{keyWAGIssuerAudience, keyWAGVaultMount, keyWAGVaultRole, keyWAGVaultSignPath}, problems)
+}
+
+// loginKeys are the settings of a certificate path on which the relay logs in with a token of its own: the
+// audience, and Vault's or OpenBao's JWT mount, role and SSH sign path.
+type loginKeys struct {
+	audience, mount, role, signPath string
+}
+
+// issuerLogin reads such a path for the certificate issuer: the audience with Vault, OpenBao or step-ca, and Vault's
+// mount, role and sign path, never the people's. Nil with the relay's own CA or none.
+func (l *loader) issuerLogin(access Access, keys loginKeys, problems *problemList) *WAGCertificates {
 	switch access.CertIssuer {
 	case IssuerVault, IssuerOpenBao, IssuerStepCA:
 	default:
 		return nil
 	}
-	certs := &WAGCertificates{IssuerAudience: l.required(keyWAGIssuerAudience, problems)}
+	certs := &WAGCertificates{IssuerAudience: l.required(keys.audience, problems)}
 	if access.CertIssuer == IssuerStepCA {
 		return certs
 	}
-	certs.VaultMount = l.cleanPath(keyWAGVaultMount, problems)
-	certs.VaultRole = l.required(keyWAGVaultRole, problems)
-	certs.VaultSignPath = l.cleanPath(keyWAGVaultSignPath, problems)
+	certs.VaultMount = l.cleanPath(keys.mount, problems)
+	certs.VaultRole = l.required(keys.role, problems)
+	certs.VaultSignPath = l.cleanPath(keys.signPath, problems)
 	if certs.VaultRole != "" && !claimName.MatchString(certs.VaultRole) {
-		problems.add(keyWAGVaultRole+"=%q is not a role name", certs.VaultRole)
+		problems.add(keys.role+"=%q is not a role name", certs.VaultRole)
 	}
 	if access.Vault != nil {
-		notThePeoples(certs, access.Vault, problems)
+		notThePeoples(certs, access.Vault, keys, problems)
 	}
 	return certs
 }
@@ -276,13 +288,13 @@ func (l *loader) cleanPath(key string, problems *problemList) string {
 	return value
 }
 
-// notThePeoples: the agents' JWT mount and SSH sign path are not the people's, compared cleaned.
-func notThePeoples(certs *WAGCertificates, people *Vault, problems *problemList) {
+// notThePeoples: the path's JWT mount and SSH sign path are not the people's, compared cleaned.
+func notThePeoples(certs *WAGCertificates, people *Vault, keys loginKeys, problems *problemList) {
 	if certs.VaultMount != "" && certs.VaultMount == path.Clean(people.JWTMount) {
-		problems.add("%s is VAULT_JWT_MOUNT: agents log in on a JWT mount of their own, which trusts the relay's keys", keyWAGVaultMount)
+		problems.add("%s is VAULT_JWT_MOUNT: this path logs in on a JWT mount of its own, which trusts the relay's keys", keys.mount)
 	}
 	if certs.VaultSignPath != "" && certs.VaultSignPath == path.Clean(people.SSHSignPath) {
-		problems.add("%s is VAULT_SSH_SIGN_PATH: agents' certificates are signed by an SSH role of their own", keyWAGVaultSignPath)
+		problems.add("%s is VAULT_SSH_SIGN_PATH: this path's certificates are signed by an SSH role of its own", keys.signPath)
 	}
 }
 

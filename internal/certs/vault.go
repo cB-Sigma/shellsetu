@@ -173,7 +173,7 @@ func (v *Vault) sign(ctx context.Context, token string, request Request) (*ssh.C
 		payload["valid_principals"] = v.options.Principals
 	}
 	if v.options.KeyIDFromUser {
-		payload["key_id"] = request.User
+		payload["key_id"] = KeyIDOf(request)
 	}
 	req, err := jsonRequest(ctx, v.options.Addr+"/v1/"+v.options.SignPath, payload)
 	if err != nil {

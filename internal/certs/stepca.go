@@ -161,7 +161,7 @@ func (s *StepCA) Sign(ctx context.Context, request Request) (*ssh.Certificate, e
 	}
 	req, err := jsonRequest(ctx, s.options.URL+"/1.0/ssh/sign", signRequest{
 		PublicKey: base64.StdEncoding.EncodeToString(request.PublicKey.Marshal()), OTT: request.IDToken,
-		CertType: "user", Principals: s.options.Principals, KeyID: request.User,
+		CertType: "user", Principals: s.options.Principals, KeyID: KeyIDOf(request),
 	})
 	if err != nil {
 		return nil, unavailable(err)

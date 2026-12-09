@@ -38,7 +38,11 @@ func (r *Relay) signedInAgent(w http.ResponseWriter, req *http.Request, token st
 // refuseRelayAgent answers 403 when who is an agent of the relay's, for what only a person may have; it reports
 // whether it refused.
 func (r *Relay) refuseRelayAgent(w http.ResponseWriter, who accessapi.Person, what string) bool {
-	if who.Agent == "" {
+	switch {
+	case who.ViaClient != "":
+		r.agentRefusal(w, who, http.StatusForbidden, codeViaClientNotAllowed, what+" is for people signed in themselves, not through a client")
+		return true
+	case who.Agent == "":
 		return false
 	}
 	r.agentRefusal(w, who, http.StatusForbidden, codeAgentNotAllowed, what+" is for people, not agents")

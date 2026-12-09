@@ -58,6 +58,18 @@ type Request struct {
 	// Agent, when set, is an agent of the relay's (a Workload Authorization Grant's, internal/agentauth) asking on the
 	// agents' path: IDToken is then empty, and the agents' issuer signs for Agent.Principal only.
 	Agent *Agent
+	// Client, when set, is the client a person acts through (an ID-JAG's, internal/agentauth): the certificate is the
+	// person's, on the path for people via clients, and its key ID names the client too (KeyIDOf).
+	Client string
+}
+
+// KeyIDOf is the key ID an issuer that takes one from the relay is asked for: the user, and the client they act
+// through when there is one, so that sshd's log names both.
+func KeyIDOf(request Request) string {
+	if request.Client == "" {
+		return request.User
+	}
+	return request.User + " client=" + request.Client
 }
 
 // Agent is an agent of the relay's, as its mapping says: its name, the one principal its certificates carry, and

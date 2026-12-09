@@ -89,6 +89,12 @@ type agentWorldOptions struct {
 	// listener, when set, is where the relay serves, and http://<its address> is the relay's issuer identifier (the
 	// real issuers' test, where Vault, OpenBao and step-ca read its keys); unset: testRelayIssuer on any port.
 	listener net.Listener
+	// people, when set, turns ID-JAG on with its settings for the relay's issuer identifier, and clients makes the
+	// path for people via clients on the authority (nil: none).
+	people  func(relay string) *config.IDJAG
+	clients func(*agentauth.Authority) *certs.Service
+	// relay, when set, changes the relay before it serves (a test's dialler).
+	relay func(*Relay)
 }
 
 // startAgentWorld starts the relay as options say.
@@ -111,7 +117,11 @@ func startAgentWorld(t *testing.T, options agentWorldOptions) *agentWorld {
 	}
 	settings := options.settings(t, issuer)
 	settings.Issuer, settings.TokenEndpoint = relay, relay+config.WAGTokenPath
-	authority, err := agentauth.New(settings, agentauth.Options{Logger: newLogger(logs)})
+	var people *config.IDJAG
+	if options.people != nil {
+		people = options.people(relay)
+	}
+	authority, err := agentauth.New(settings, agentauth.Options{Logger: newLogger(logs), IDJAG: people})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +138,14 @@ func startAgentWorld(t *testing.T, options agentWorldOptions) *agentWorld {
 		AgentCertificates:        certs.NewService(agentauth.NewCertificateIssuer(authority, options.audience, perAgent(""), perAgent), newLogger(logs)),
 		AgentCertificatesWAGOnly: true,
 	}
-	server := httptest.NewUnstartedServer(NewRouter(Deps{Logger: newLogger(logs), Relay: NewRelay(newLogger(logs), targets, 8, nil), Access: access, WAG: authority}))
+	if options.clients != nil {
+		access.ClientCertificates = options.clients(authority)
+	}
+	relayOf := NewRelay(newLogger(logs), targets, 8, nil)
+	if options.relay != nil {
+		options.relay(relayOf)
+	}
+	server := httptest.NewUnstartedServer(NewRouter(Deps{Logger: newLogger(logs), Relay: relayOf, Access: access, WAG: authority}))
 	if options.listener != nil {
 		server.Listener.Close()
 		server.Listener = options.listener

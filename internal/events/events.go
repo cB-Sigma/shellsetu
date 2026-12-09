@@ -80,6 +80,8 @@ type Session struct {
 	AgentPrincipal string `json:"agentPrincipal,omitempty"`
 	// Subject is, for an agent's session, the person's stable ID at the issuer ("oid" at Entra ID, else "sub").
 	Subject string `json:"subject,omitempty"`
+	// ViaClient is, for a person acting through a client (ID-JAG), that client's ID.
+	ViaClient string `json:"viaClient,omitempty"`
 	// DialAddress is the address an agent's session was dialled at when its server's addresses were pinned
 	// (AGENT_ALLOWED_NETWORKS); left out otherwise.
 	DialAddress string    `json:"dialAddress,omitempty"`
@@ -94,7 +96,9 @@ type Session struct {
 
 // Certificate is a certificate the relay had signed.
 type Certificate struct {
-	User        string    `json:"user"`
+	User string `json:"user"`
+	// ViaClient is the client the person acted through (ID-JAG); left out when they signed in themselves.
+	ViaClient   string    `json:"viaClient,omitempty"`
 	Serial      string    `json:"serial"`
 	Fingerprint string    `json:"fingerprint,omitempty"`
 	ValidBefore time.Time `json:"validBefore"`

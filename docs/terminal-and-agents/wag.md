@@ -55,3 +55,9 @@ the test suite; [Troubleshooting WAG](../GUIDE.md#troubleshooting-wag) lists eve
 
 See [Security model](../how-it-works/security-model.md#ai-agents-with-wag) for what is trusted, what is never
 forwarded, and the limits.
+
+## Agents acting for a person
+
+For a client that acts **for a person of yours** rather than as an agent of its own, the relay also takes ID-JAG: an
+identity assertion your identity provider signs for the person and the client, which authenticates itself. See
+[Agents acting for a person (ID-JAG)](../GUIDE.md#agents-acting-for-a-person-id-jag).

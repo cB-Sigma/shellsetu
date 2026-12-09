@@ -58,6 +58,7 @@ Usage:
   shellsetu forget-host [--server URL] <server>
   shellsetu mcp [--server URL] --allow <patterns> [--read-only] [--user name] [--identity file]
   shellsetu mcp serve --http <host:port> --relay URL --resource URL [options]   (the remote MCP service, WAG)
+  shellsetu hash-secret < secret   (the hash of an ID-JAG client's secret, for IDJAG_CONFIG)
   shellsetu version
 
 <server> is a listed server's name, ID or address (host:port when its port is not 22), or, where the relay allows
@@ -182,6 +183,7 @@ var commands = map[string]func(ctx context.Context, args []string, out, errOut i
 	"ssh":         runSSH,
 	"forget-host": runForgetHost,
 	"mcp":         runMCP,
+	"hash-secret": runHashSecret,
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {

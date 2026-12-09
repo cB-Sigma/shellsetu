@@ -54,6 +54,8 @@ type Config struct {
 	// WAG is the relay's authorization server for agents that present a Workload Authorization Grant (WAG_*;
 	// wag.go); nil: none, its routes do not exist.
 	WAG *WAG
+	// IDJAG is the relay's token endpoint for agents acting for a person (IDJAG_CONFIG); nil when off.
+	IDJAG *IDJAG
 	// Keychain is where the page keeps people's keychains (KEYCHAIN_DRIVER) and when a browser keychain locks
 	// itself (KEYCHAIN_AUTOLOCK_MIN).
 	Keychain Keychain
@@ -86,6 +88,7 @@ func Load(getenv func(string) string) (Config, []string) {
 	cfg.Access.CLI = l.cliSignIn(cfg.Access.Mode, cfg.Access.SignIn, cfg.PublicHost)
 	cfg.Agents = l.agents(cfg)
 	cfg.WAG = l.wag(cfg)
+	cfg.IDJAG = l.idjag(cfg)
 	cfg.ClientAddressLog = l.clientAddressLog()
 	cfg.Webhook = l.webhook()
 	cfg.LogSearchURL = l.logSearchURL()

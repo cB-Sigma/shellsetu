@@ -345,6 +345,11 @@ func readWAGFile(path string) (wagFile, string) {
 // cannot hold startup, and refuses anything but a regular file by checking the open file (no Lstat first, which would
 // let the path change in between).
 func readRegularFile(path string, limit int64) ([]byte, string) {
+	return readRegularFileMode(path, limit, 0)
+}
+
+// readRegularFileMode is readRegularFile for a file none of whose forbidden permission bits may be set.
+func readRegularFileMode(path string, limit int64, forbidden os.FileMode) ([]byte, string) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, "cannot be read"
@@ -353,6 +358,9 @@ func readRegularFile(path string, limit int64) ([]byte, string) {
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return nil, fmt.Sprintf("is not a regular file of at most %d bytes", limit)
+	}
+	if mode := info.Mode().Perm(); mode&forbidden != 0 {
+		return nil, fmt.Sprintf("may be read or written by others, or written by its group (mode %04o); make it 0400, 0440, 0600 or 0640", mode)
 	}
 	contents, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil || int64(len(contents)) > limit {

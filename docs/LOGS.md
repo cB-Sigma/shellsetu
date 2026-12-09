@@ -51,6 +51,7 @@ person; without one (and for a personal connection) the line is the only record,
 | `session` | string | indirectly | the session's ID (a UUID): the access service's, or the relay's own for a personal connection. Absent for a session without either |
 | `personal` | boolean | no | `true` for a personal connection (an address the person typed); absent otherwise |
 | `user` | string | yes | *(sign-in, no access service or personal)* the signed-in person (the user claim) |
+| `via_client` | string | no | *(as `user`, a person acting through a client: ID-JAG)* the client's ID; `user` is the person the configuration links |
 | `client` | string | yes | *(as `user`, and `LOG_CLIENT_ADDRESS` not `off`)* where the browser connected from |
 | `cert_serial` | string | indirectly | *(as `user`, and the page logs in with a certificate)* the serial of the OpenSSH user certificate the page said it logs in with, canonical decimal: what sshd logs as `(serial N)` |
 | `cert_fingerprint` | string | indirectly | as `cert_serial`: the certificate's key fingerprint, `SHA256:…`, as sshd logs it |
@@ -143,9 +144,10 @@ INFO. The relay's agent policy refused a ticket, a WebSocket or a certificate fo
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `reason` | string | no | `agent_access_off` (403), `agent_target_not_allowed` (403: not in `AGENT_TARGETS`), `agent_network_not_allowed` (403: outside `AGENT_ALLOWED_NETWORKS`), `agent_limit` (429: sessions at once, tickets or certificates per minute), `agent_access_policy_required` (403: an access service is configured and `AGENT_REQUIRE_ACCESS_POLICY` is on, or, for an agent of the relay's (WAG), configured at all), `agent_certificates_off` (403: no certificate is signed for an agent, or, with WAG's agents' path, none for an agent of the agent app) or `agent_not_allowed` (403: an agent of the relay's asked for something only a person may have, such as the AI suggestions) |
+| `reason` | string | no | `agent_access_off` (403), `agent_target_not_allowed` (403: not in `AGENT_TARGETS`), `agent_network_not_allowed` (403: outside `AGENT_ALLOWED_NETWORKS`), `agent_limit` (429: sessions at once, tickets or certificates per minute), `agent_access_policy_required` (403: an access service is configured and `AGENT_REQUIRE_ACCESS_POLICY` is on, or, for an agent of the relay's (WAG), configured at all), `agent_certificates_off` (403: no certificate is signed for an agent, or, with WAG's agents' path, none for an agent of the agent app) `agent_not_allowed` (403: an agent of the relay's asked for something only a person may have, such as the AI suggestions), `via_client_not_allowed` (403: a person acting through a client asked for what needs the person themselves: a personal connection, the AI suggestions, or anything where the mesh checks their device) or `client_certificates_off` (403: no certificate path for people acting through a client) |
 | `subject` | string | yes | *(when the token names one)* the person's stable ID at the issuer (`oid` at Entra ID, `sub` elsewhere), which the limits are kept per |
 | `user` | string | yes | who asked |
+| `via_client` | string | no | *(a person acting through a client: ID-JAG)* the client's ID |
 | `client` | string | yes | *(`LOG_CLIENT_ADDRESS` not `off`)* where they connected from |
 
 ### `agent addresses dropped`
@@ -335,6 +337,80 @@ ERROR. The grant was good, but the relay's signing key did not sign; the agent i
 | `registration` | string | no | the registration the grant matched |
 | `cause` | string | no | why the signature failed |
 
+## People acting through a client (ID-JAG)
+
+With `IDJAG_CONFIG` ([Agents acting for a person (ID-JAG)](GUIDE.md#agents-acting-for-a-person-id-jag)) a client
+exchanges an identity assertion of a person's (an ID-JAG) at the token endpoint for an access token for that person
+via the client. The relay's lines for that person carry `via_client` (see `relay opened`, `agent refused`,
+`certificate issued`).
+
+### `ID-JAG is on: clients may exchange an identity assertion for an access token for its person`
+
+INFO, at startup.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `registrations` | string | no | the identity providers' registrations, comma-separated |
+| `resources` | string | no | the resources the access tokens may be for |
+| `clients` | integer | no | how many clients are configured |
+| `links` | integer | no | how many links make a provider's user one of the relay's people |
+| `cimd` | boolean | no | whether clients identified by a URL (Client ID Metadata Documents) are taken |
+
+### `ID-JAG is off: it cannot be built (WAG is not affected)`
+
+WARN, at startup. `IDJAG_CONFIG` passed its checks but oauth-wag refused to build from it; WAG works on.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `cause` | string | no | why |
+
+### `ID-JAG accepted`
+
+INFO. A client authenticated, its ID-JAG was checked (signature, `typ`, audience, lifetime, client, tenant, single
+use) and linked to a person, and an access token was issued for the person via the client.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `registration` | string | no | the `IDJAG_CONFIG` registration the grant matched |
+| `user` | string | yes | the person the link names: the access token's subject |
+| `client_id` | string | no | the client acting for them |
+| `idjag_user` | string | yes | the provider's user: its issuer, tenant and subject |
+| `jti` | string | no | the grant's identifier, now used |
+| `scope` | string | no | the scopes granted, space-separated |
+| `resource` | string | no | the resource the access token is for (its audience) |
+| `expires_in` | integer | no | the access token's life in seconds |
+
+### `ID-JAG refused`
+
+INFO. A token request with an ID-JAG was refused; the answer carries the same OAuth error. Never a secret, a client
+assertion or a grant.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `error` | string | no | the OAuth error: `invalid_client` (401), `invalid_grant`, `invalid_target`, `invalid_scope`, `invalid_request`, `temporarily_unavailable` or `server_error` |
+| `reason` | string | no | the refusal code: one of the ID-JAG troubleshooting table's (GUIDE.md), e.g. `client_auth_required`, `client_secret_invalid`, `client_assertion_replay`, `user_unknown`, `idjag_off` |
+| `actor` | string | no | who must act to fix it: `client`, `platform` (the client's or the identity provider's side), `administrator` (this relay's), or empty |
+| `client_id` | string | no | the client the request named (Basic user or `client_id`), not yet authenticated when refused for that |
+| `cause` | string | no | detail for the operator |
+
+### `certificates of people acting through a client are signed on a path of their own`
+
+INFO, at startup.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `issuer` | string | no | `vault`, `openbao`, `step-ca` or `local` |
+| `principals` | string | no | the principals the relay's login token names (Vault, OpenBao, step-ca); empty with `local`, whose person policy decides |
+
+### `certificates of people acting through a client are off: the person policy names no principals`
+
+WARN, at startup. With Vault, OpenBao or step-ca the relay names the person policy's principals in its login token,
+and `VAULT_SSH_PRINCIPALS` or `STEP_CA_PRINCIPALS` names none: people acting through a client get no certificate.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `setting` | string | no | the setting to set |
+
 ## The remote MCP service
 
 `shellsetu mcp serve --http` ([The remote MCP service](GUIDE.md#the-remote-mcp-service)) writes JSON lines on standard
@@ -359,7 +435,9 @@ output, path or file content) and never a token, key or certificate.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `agent` | string | no | the agent, `wag:<name>` |
+| `agent` | string | no | the agent, `wag:<name>`; absent for a person acting through a client |
+| `user` | string | yes | *(a person acting through a client: ID-JAG)* the person |
+| `via_client` | string | no | *(as `user`)* the client's ID |
 | `tool` | string | no | `list_servers`, `run_command`, `read_file` or `write_file`; `unknown` for any other name a client sent |
 | `target` | string | no | the server the call named (empty for `list_servers`), at most 256 bytes |
 | `outcome` | string | no | `ok`, `failed` (the tool answered with an error: refused by the relay or the server, a timeout), `refused` (more calls at once in the session than `--max-concurrent-calls`) or `error` (the call itself failed) |
@@ -371,7 +449,9 @@ INFO. A new MCP session over a limit: 429.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `agent` | string | no | the agent, `wag:<name>` |
+| `agent` | string | no | the agent, `wag:<name>`; absent for a person acting through a client |
+| `user` | string | yes | *(a person acting through a client: ID-JAG)* the person |
+| `via_client` | string | no | *(as `user`)* the client's ID; a person's sessions are counted per client |
 | `reason` | string | no | `max_sessions` or `max_sessions_per_agent` |
 
 ### `the relay's keys cannot be read`
@@ -664,6 +744,7 @@ certificate.
 | `workspace` | string | no | *(an agent of the relay's)* its grant's `workspace`, when it had one |
 | `agent_id` | string | no | *(an agent of the relay's)* its grant's `agent_id`, when it had one |
 | `principal` | string | no | *(an agent of the relay's)* the one principal its certificate carries, from its mapping |
+| `via_client` | string | no | *(a person acting through a client: ID-JAG)* the client's ID, which the certificate's key ID names too |
 
 ### `certificate refused by the issuer`
 

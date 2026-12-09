@@ -2,7 +2,9 @@
 // agent deploy mapped to agentbox, the agents' certificates signed with the development servers' CA), `shellsetu mcp
 // serve --http` on loopback in front of it, and an AI agent (scripts/e2e/mcpclient, the go-sdk's MCP client) that
 // gets a grant, exchanges it at the relay and uses the service's tools. agentbox is a development server whose user
-// is agent-deploy: it takes only a certificate for that principal.
+// is agent-deploy: it takes only a certificate for that principal. Then ID-JAG beside it: the person ada, through a
+// client_secret_basic client and a private_key_jwt one, runs a command on the development server as root, the person
+// policy's principal.
 "use strict";
 
 const { spawn } = require("node:child_process");
@@ -104,6 +106,23 @@ async function wag(env, check) {
 			if (!/msg="certificate issued" user=wag:deploy .*principal=agent-deploy/.test(relay.output.text)) throw new Error("the relay logged no certificate for agent-deploy");
 		});
 		await check("wag: the service logs each tool call by agent, without what it carried", async () => checkToolLog(service.output.text));
+		// ID-JAG beside WAG: ada, through a client_secret_basic client and a private_key_jwt one, on her own server.
+		const personArgs = ["-person", "dev", "-basic-client", "e2e-basic-app", "-basic-secret", "e2e-client-secret-for-the-suite-only-0001", "-key-client", "e2e-key-app"];
+		for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-mint", mint, "-ca", path.join(tlsDir, "cert.pem"), ...personArgs])) {
+			await check(result.name, async () => {
+				if (!result.ok) throw new Error(result.detail);
+				return result.detail;
+			});
+		}
+		await check("idjag: ada's certificates name the client, on the path for people via clients", async () => {
+			for (const client of ["e2e-basic-app", "e2e-key-app"]) {
+				if (!new RegExp(`msg="certificate issued" user=ada .*via_client=${client}`).test(relay.output.text)) throw new Error(`no certificate for ada via ${client}`);
+			}
+			if (!/msg="ID-JAG refused" .*reason=client_secret_invalid/.test(relay.output.text)) throw new Error("the wrong secret was not logged");
+		});
+		await check("idjag: the service names the person and the client", async () => {
+			if (!/"msg":"mcp tool call","user":"ada","via_client":"e2e-key-app"/.test(service.output.text)) throw new Error("no tool call by ada via e2e-key-app");
+		});
 	} finally {
 		await service?.stop();
 		await relay.stop();

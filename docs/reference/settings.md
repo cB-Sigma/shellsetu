@@ -77,6 +77,9 @@ Managed Agents or Claude Tag. See [AI agents with WAG](../terminal-and-agents/wa
 | `RELAY_REPLICAS` | `1` | relays behind one address; above 1, WAG needs `WAG_REPLAY_REDIS_URL` |
 | `WAG_ISSUER_AUDIENCE` | unset | the audience of the relay's login tokens for your CA's agents' role or provisioner; required with Vault, OpenBao or step-ca |
 | `WAG_VAULT_JWT_MOUNT`, `WAG_VAULT_JWT_ROLE`, `WAG_VAULT_SSH_SIGN_PATH` | unset | the agents' own JWT mount, role and SSH sign path; required with Vault or OpenBao |
+| `IDJAG_CONFIG` | unset | JSON file (owner and group only): ID-JAG's `verifier`, `registrations` (identity providers), `clients` (`private_key_jwt` or `client_secret_basic` with an Argon2id `secret_hash` from `shellsetu hash-secret`), `links` (provider user to person), optional `cimd`. Needs WAG; a problem turns ID-JAG off, never WAG |
+| `IDJAG_ISSUER_AUDIENCE` | unset | the audience of the relay's login tokens for people via clients' certificates; required with Vault, OpenBao or step-ca |
+| `IDJAG_VAULT_JWT_MOUNT`, `IDJAG_VAULT_JWT_ROLE`, `IDJAG_VAULT_SSH_SIGN_PATH` | unset | the JWT mount, role and SSH sign path for people via clients, neither the people's nor the agents'; required with Vault or OpenBao |
 
 ## Certificates
 
