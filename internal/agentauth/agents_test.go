@@ -149,9 +149,32 @@ func TestTheIssuerLoginTokenNamesTheAgentAndItsPrincipalOnly(t *testing.T) {
 	var header, claims map[string]any
 	_ = decodePart(parts[0], &header)
 	_ = decodePart(parts[1], &claims)
-	if header["typ"] != "JWT" || claims["iss"] != testIssuer || claims["sub"] != "deploy" || claims["aud"] != "vault-agents" ||
+	if header["typ"] != "JWT" || claims["iss"] != testIssuer || claims["sub"] != "wag:deploy" || claims["aud"] != "vault-agents" || claims["token_use"] != IssuerTokenUse ||
 		claims["principal"] != "agent-deploy" || claims["registration"] != "agents" || claims["workspace"] != "wrkspc_1" ||
 		claims["agent_id"] != "agent-1" || claims["jti"] == "" || claims["exp"].(float64)-claims["iat"].(float64) != 60 {
 		t.Errorf("header %v, claims %v", header, claims)
+	}
+}
+
+func TestANameGivenToAnotherAgentDoesNotTakeTheEarlierOnesTokens(t *testing.T) {
+	issuer, now := newIssuer(t), time.Now()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	token := accessToken(t, testAuthority(t, issuer, key, &now, deployAgent), issuer, devauth.Grant{})
+	for name, remapped := range map[string]func(*config.WAGAgent){
+		"another agent_id":  func(a *config.WAGAgent) { a.AgentID = "agent-9" },
+		"another subject":   func(a *config.WAGAgent) { a.Subject = "wimse://example.test/agent/agent-9" },
+		"another workspace": func(a *config.WAGAgent) { a.Workspace = "wrkspc_9" },
+		"another tenant":    func(a *config.WAGAgent) { a.Tenant = "tenant-9" },
+	} {
+		agent := deployAgent
+		remapped(&agent)
+		if _, err := testAuthority(t, issuer, key, &now, agent).VerifyAccessToken(token); err == nil {
+			t.Errorf("%s: the earlier agent's token was taken", name)
+		}
+	}
+	same := deployAgent
+	same.Subject = "wimse://example.test/agent/agent-1"
+	if _, err := testAuthority(t, issuer, key, &now, same).VerifyAccessToken(token); err != nil {
+		t.Errorf("the same agent, matched on its subject too: %v", err)
 	}
 }

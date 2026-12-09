@@ -159,12 +159,21 @@ func personPrincipal(principal string, access Access) bool {
 	case access.LocalCA != nil:
 		local := access.LocalCA
 		return slices.Contains(local.Principals, principal) || (local.UserPrincipal && !slices.Contains(local.DenyUsers, principal))
-	case access.Vault != nil && slices.Contains(strings.Split(access.Vault.Principals, ","), principal):
+	case access.Vault != nil && slices.Contains(trimmedList(access.Vault.Principals), principal):
 		return true
 	case access.StepCA != nil:
 		return slices.Contains(access.StepCA.Principals, principal)
 	}
 	return false
+}
+
+// trimmedList is a comma-separated list, each item trimmed of spaces.
+func trimmedList(list string) []string {
+	items := strings.Split(list, ",")
+	for i, item := range items {
+		items[i] = strings.TrimSpace(item)
+	}
+	return items
 }
 
 // targetsProblem: an agent reaches at least one listed server, and each of its targets is one AGENT_TARGETS allows.
@@ -230,7 +239,8 @@ func exactMembers(contents []byte, allowed map[string]bool) bool {
 }
 
 // wagCertificates reads the agents' certificate path for the certificate issuer: an audience for the relay's own
-// login tokens with Vault, OpenBao or step-ca, and Vault's agent mount and role. Nil with the relay's own CA or none.
+// login tokens with Vault, OpenBao or step-ca, and Vault's agent mount, role and sign path, each its own, never the
+// people's. Nil with the relay's own CA or none.
 func (l *loader) wagCertificates(access Access, problems *problemList) *WAGCertificates {
 	switch access.CertIssuer {
 	case IssuerVault, IssuerOpenBao, IssuerStepCA:
@@ -241,14 +251,56 @@ func (l *loader) wagCertificates(access Access, problems *problemList) *WAGCerti
 	if access.CertIssuer == IssuerStepCA {
 		return certs
 	}
-	certs.VaultMount = l.required(keyWAGVaultMount, problems)
+	certs.VaultMount = l.path(keyWAGVaultMount, "", problems)
 	certs.VaultRole = l.required(keyWAGVaultRole, problems)
-	certs.VaultSignPath = l.text(keyWAGVaultSignPath)
-	if certs.VaultSignPath == "" && access.Vault != nil {
-		certs.VaultSignPath = access.Vault.SSHSignPath
+	certs.VaultSignPath = l.path(keyWAGVaultSignPath, "", problems)
+	if certs.VaultRole != "" && !claimName.MatchString(certs.VaultRole) {
+		problems.add(keyWAGVaultRole+"=%q is not a role name", certs.VaultRole)
 	}
-	if access.Vault != nil && certs.VaultMount == access.Vault.JWTMount {
-		problems.add("%s is VAULT_JWT_MOUNT: agents log in on a JWT mount of their own, which trusts the relay's keys", keyWAGVaultMount)
+	if access.Vault != nil {
+		notThePeoples(certs, access.Vault, problems)
 	}
 	return certs
+}
+
+// notThePeoples: the agents' JWT mount and SSH sign path are not the people's (both are normalised by l.path).
+func notThePeoples(certs *WAGCertificates, people *Vault, problems *problemList) {
+	if certs.VaultMount != "" && certs.VaultMount == people.JWTMount {
+		problems.add("%s is VAULT_JWT_MOUNT: agents log in on a JWT mount of their own, which trusts the relay's keys", keyWAGVaultMount)
+	}
+	if certs.VaultSignPath != "" && certs.VaultSignPath == people.SSHSignPath {
+		problems.add("%s is VAULT_SSH_SIGN_PATH: agents' certificates are signed by an SSH role of their own", keyWAGVaultSignPath)
+	}
+}
+
+// issuerAudienceProblem: the audience of the relay's login tokens is no audience any other token of the relay's or of
+// the people's sign-in has, so that neither an agent's access token nor a person's token logs in on the agents' role.
+func issuerAudienceProblem(w *WAG, cfg Config) string {
+	if w.Certificates == nil || w.Certificates.IssuerAudience == "" {
+		return ""
+	}
+	taken := append(ListedResources(w.Registrations), w.Issuer, w.TokenEndpoint, cfg.Access.SignIn.ClientID, cfg.Access.SignIn.Audience)
+	if cli := cfg.Access.CLI; cli != nil {
+		taken = append(taken, cli.ClientID, cli.Resource, cli.AgentClientID)
+	}
+	if slices.Contains(taken, w.Certificates.IssuerAudience) {
+		return fmt.Sprintf("%s=%q is an audience other tokens have (a listed resource, the relay, or the sign-in's client or audience): "+
+			"give the agents' login tokens one of their own", keyWAGIssuerAudience, w.Certificates.IssuerAudience)
+	}
+	return ""
+}
+
+// ListedResources are the resources the registrations' policies list.
+func ListedResources(registrations []json.RawMessage) []string {
+	var resources []string
+	for _, raw := range registrations {
+		var registration struct {
+			Policy struct {
+				Resources []string `json:"resources"`
+			} `json:"policy"`
+		}
+		_ = json.Unmarshal(raw, &registration)
+		resources = append(resources, registration.Policy.Resources...)
+	}
+	return resources
 }

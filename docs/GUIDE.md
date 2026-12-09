@@ -362,10 +362,10 @@ Routes:
 | `GET /health` | `{"status":"ok"}` while the process serves requests |
 | `GET /api/v1/certificates/ca` | with `CERT_ISSUER=local` only: the relay's CA public key as one `authorized_keys` line (`text/plain`), for sshd's `TrustedUserCAKeys`. No sign-in needed (a public key is not a secret); 404 `certificates_off` with any other issuer or none |
 | `GET /api/v1/config` | the page's public sign-in settings: `{"success":true,"signIn":{"state":"off"}}` in the trial; with sign-in `state` is `on` with `issuer` (for the command-line client, which reads its discovery document), `clientId`, `scopes`, `tokenUse`, `userClaim` and the issuer's `authorizationEndpoint`, `tokenEndpoint`, `endSessionEndpoint`, plus `cli` where the command-line sign-in is on (`clientId`, `scopes`, `resource`: the relay's origin, and `device` when allowed; see [ShellSetu](#shellsetu-command-line-client-and-mcp-server)), plus `certificates` when the service signs certificates: `issuer` (`vault`, `openbao`, `step-ca` or `local`), `signing` (`relay`, or `browser` while the relay has not reached Vault or OpenBao) and, when Vault is configured, `vaultAddr`, `jwtMount`, `jwtRole`, `signPath`, `principals`, and `keychainMount`, `keychainPrefix` (where a keychain would be); `misconfigured` or `unavailable` otherwise. `"personalConnections":true` is added where `SSH_ALLOWED_NETWORKS` allows personal connections (the networks themselves are not told). `"assist":{"state":"on","provider":"<AI_DISPLAY_NAME>","kinds":["explain","command"],"maxInputBytes":8192}` is added where AI suggestions are on, and is absent otherwise. Nothing in it is secret |
-| `GET /api/v1/targets` | the servers the relay may reach: `{"success":true,"targets":[{"id","name","host","port"}]}` (`port` always given, 22 unless the server was listed on another). With sign-in it needs `Authorization: Bearer <token>` (401 without) and, with an access service, lists that person's servers |
-| `POST /api/v1/certificates` | with sign-in and an issuer only: `{"publicKey":"ssh-ed25519 AAAA..."}` (optionally with `clientKind`) and the bearer token → `{"success":true,"certificate":"<authorized_keys form>","serial":"<decimal>","validBefore":"<RFC 3339>"}`; see [Certificates](#certificates) |
+| `GET /api/v1/targets` | the servers the relay may reach: `{"success":true,"targets":[{"id","name","host","port"}]}` (`port` always given, 22 unless the server was listed on another). With sign-in it needs `Authorization: Bearer <token>` (401 without) and, with an access service, lists that person's servers. While WAG is on, a person whose sign-in name starts with `wag:` is refused here and on every route that takes sign-in: 403 `user_name_reserved` (the relay's agents are known by such names) |
+| `POST /api/v1/certificates` | with sign-in and an issuer only: `{"publicKey":"ssh-ed25519 AAAA..."}` (optionally with `clientKind`) and the bearer token → `{"success":true,"certificate":"<authorized_keys form>","serial":"<decimal>","validBefore":"<RFC 3339>"}`; see [Certificates](#certificates). An agent of the relay's ([AI agents with WAG](#ai-agents-with-wag)) is also refused 403 `agent_access_policy_required` with an access service configured; with WAG's agents' path, an agent of the agent app is 403 `agent_certificates_off` |
 | `POST /api/v1/relay/tickets` | with sign-in only: `{"target":"<id>"}` (optionally with `certificateSerial`, `certificateFingerprint`, `clientKind` and `port`) and the bearer token → `{"success":true,"ticket":"...","expiresIn":30,"port":22}` (`port`: the port the session will be dialled on, as authorized now or as chosen; the page and the command-line client show it and key the host key by it) (see "With sign-in" below). `port` in the request (a JSON integer, 1 to 65535) opens a listed server on that port instead of its own ([A listed server on a port of your choosing](#a-listed-server-on-a-port-of-your-choosing)): the ticket is bound to it, it counts toward the personal limit (429 `personal_limit`), and a value that is not a port, or one sent with a personal connection's ID, is 400 `port_invalid`; a host and port that are another known server are 409 `{"code":"listed_target","target":"<its ID>"}` when the person's host list shows it (403 `access_refused` `NOT_REACHABLE` when it does not), a host the relay never dials on a chosen port 403 `port_not_allowed`, and a host name that cannot be resolved 502 `target_unresolved`. For a personal connection the ID is `addr:<IP address>`, or `addr:<IPv4>:<port>` / `addr:[<IPv6>]:<port>` on a port other than 22; its refusals are 400 `address_invalid`, 403 `address_not_allowed`, 409 `{"code":"listed_target","target":"<the listed server's ID>"}` (only for a server the person's host list shows; one the mesh hides is refused as any address they may not reach) and 429 `personal_limit` (with `Retry-After`). An agent's ticket may also be refused by the [agent policy](#agents): 403 `agent_access_off`, `agent_target_not_allowed`, `agent_network_not_allowed`, `agent_access_policy_required`, 429 `agent_limit`, 502 `target_unresolved` |
-| `POST /api/v1/assist` | only where AI suggestions are on (otherwise the plain JSON 404): `{"kind":"explain"\|"command","session":"<handle>","input":"…","context":{"cwd":"…"}}` with the bearer token where there is sign-in → `{"success":true,"explanation":"…"}` or `{"success":true,"suggestions":[{"command","explanation"}],"redacted":<n>}`. Refusals: 403 `no_session`, 413 `too_large`, 429 `rate_limited` (with `retryAfter` seconds and `Retry-After`), 429 `busy` (every redaction slot taken; `retryAfter` 1), 422 `no_answer`, 409 `cancelled`, 503 `provider_unavailable`. See [AI suggestions](#ai-suggestions) |
+| `POST /api/v1/assist` | only where AI suggestions are on (otherwise the plain JSON 404): `{"kind":"explain"\|"command","session":"<handle>","input":"…","context":{"cwd":"…"}}` with the bearer token where there is sign-in → `{"success":true,"explanation":"…"}` or `{"success":true,"suggestions":[{"command","explanation"}],"redacted":<n>}`. Refusals: 403 `no_session`, 413 `too_large`, 429 `rate_limited` (with `retryAfter` seconds and `Retry-After`), 429 `busy` (every redaction slot taken; `retryAfter` 1), 422 `no_answer`, 409 `cancelled`, 503 `provider_unavailable`. See [AI suggestions](#ai-suggestions). An agent of the relay's (WAG) is 403 `agent_not_allowed`: the suggestions are for people |
 | `GET /api/v1/relay?target=<id>` | WebSocket: SSH bytes to that server's SSH port, once both sides have shown they speak SSH (see below). `&port=<port>` (decimal, no leading zero, 1 to 65535, given once) opens a listed server on that port: without sign-in that is how a port is chosen (each such WebSocket counts toward the personal limit); with a ticket it must be the ticket's port, or the ticket is refused (401). Anything else is 400 `port_invalid`, and so is a port with a personal connection's `addr:` ID, whose port is in its address; the 409 `listed_target` and 403 `port_not_allowed` of a ticket apply here too, to the probe as to the WebSocket. As a plain GET, without the upgrade: whether the relay would carry a session to that server now, `{"success":true,"available":true}`, or the same 403/404/503 refusals |
 | any other `/api/...` | JSON 404 |
 | `GET /__import_meta_env__.js` | the web app's runtime configuration |
@@ -1493,7 +1493,7 @@ optionally on `workspace` and `tenant` (which must be the registration's pinned 
 digits and hyphens) is how the relay knows it: its access tokens' subject is `wag:<name>`, and logs, events and the
 agent limits name it so, never a person. Its `principal` is the one SSH account its certificates carry: never an
 address, a system or administrative account, or anything a person's certificate can carry under the person policy
-(a fixed principal of `LOCAL_CA_PRINCIPALS`, `VAULT_PRINCIPALS` or `STEP_CA_PRINCIPALS`; with
+(a fixed principal of `LOCAL_CA_PRINCIPALS`, `VAULT_SSH_PRINCIPALS` or `STEP_CA_PRINCIPALS`; with
 `LOCAL_CA_USER_PRINCIPAL=true`, any name not in `LOCAL_CA_USER_DENY`, since a person's sign-in name could become it).
 Its `targets` are the listed servers it may reach, each one `AGENT_TARGETS` allows. Two entries that one grant could
 both match are refused, as is anything else that cannot be used: WAG then stays off.
@@ -1508,7 +1508,8 @@ only for what an agent may do:
 - `POST /api/v1/certificates` with `"clientKind": "agent"` has its key signed for its own principal only, on the agents'
   path. The relay never forwards the grant or the access token: with Vault, OpenBao or step-ca it logs in for the
   agent with a token of its own, signed by `RELAY_SIGNING_KEY`, valid for a minute, for `WAG_ISSUER_AUDIENCE`, with
-  `sub` the agent's name and the claims `principal`, `registration`, `workspace`, `agent_id` and `jti`. With the relay's
+  `sub` `wag:<name>`, `token_use` `issuer_login` and the claims `principal`, `registration`, `workspace`, `agent_id`
+  and `jti`. With the relay's
   own CA (`CERT_ISSUER=local`) the CA signs the principal itself, with none of the person policy.
 - Everything that is a person's (the AI suggestions, a keychain, personal connections) refuses it.
 
@@ -1519,30 +1520,85 @@ registration lists, and an agent the configuration still maps the same way. Rena
 #### The agents' role in Vault or OpenBao
 
 Once, an administrator gives agents a JWT auth mount of their own (not the people's: a mount trusts one issuer) that
-trusts the relay's keys, a role on it, and an SSH role that signs their principals only, ideally with a CA of their
-own that servers trust for agent accounts only:
+trusts the relay's keys, a role on it that takes only the relay's login tokens, and an SSH secrets engine of their own,
+whose CA servers trust for agent accounts only (not the people's CA: a certificate from it is good wherever that CA
+is trusted). With `https://ssh.example.com` the relay (`PUBLIC_HOST`):
 
 ```sh
 vault auth enable -path=jwt-agents jwt
-vault write auth/jwt-agents/config jwks_url="https://ssh.example.com/.well-known/jwks.json" bound_issuer="https://ssh.example.com"
-vault write auth/jwt-agents/role/agents role_type=jwt user_claim=sub bound_audiences=shellsetu-agents \
-  claim_mappings=principal=principal token_policies=ssh-agents token_ttl=60s
-vault write ssh-agents/roles/agents key_type=ca allow_user_certificates=true \
-  allowed_users_template=true allowed_users='{{identity.entity.aliases.<jwt-agents accessor>.metadata.principal}}' ttl=10m
+vault write auth/jwt-agents/config bound_issuer="https://ssh.example.com" \
+  jwks_url="https://ssh.example.com/.well-known/jwks.json"
+vault secrets enable -path=ssh-agents ssh
+vault write ssh-agents/config/ca generate_signing_key=true
+vault policy write ssh-agents - <<'EOF'
+path "ssh-agents/sign/agents" { capabilities = ["update"] }
+EOF
+vault write auth/jwt-agents/role/agents - <<'EOF'
+{
+  "role_type": "jwt",
+  "user_claim": "sub",
+  "bound_audiences": ["shellsetu-agents"],
+  "bound_claims_type": "glob",
+  "bound_claims": { "token_use": "issuer_login", "sub": "wag:*", "principal": "agent-*" },
+  "claim_mappings": { "principal": "principal" },
+  "token_policies": ["ssh-agents"],
+  "token_ttl": "60s",
+  "token_max_ttl": "60s"
+}
+EOF
+ACCESSOR=$(vault read -field=accessor sys/auth/jwt-agents)
+vault write ssh-agents/roles/agents - <<EOF
+{
+  "key_type": "ca",
+  "allow_user_certificates": true,
+  "allowed_users_template": true,
+  "allowed_users": "{{identity.entity.aliases.$ACCESSOR.metadata.principal}}",
+  "allow_user_key_ids": true,
+  "default_extensions": { "permit-pty": "" },
+  "ttl": "10m",
+  "max_ttl": "10m"
+}
+EOF
+vault read -field=public_key ssh-agents/config/ca    # the agents' CA, for the servers' TrustedUserCAKeys
 ```
 
 and sets `WAG_ISSUER_AUDIENCE=shellsetu-agents`, `WAG_VAULT_JWT_MOUNT=jwt-agents`, `WAG_VAULT_JWT_ROLE=agents` and
-`WAG_VAULT_SSH_SIGN_PATH=ssh-agents/sign/agents`. OpenBao takes the same commands with `bao`.
+`WAG_VAULT_SSH_SIGN_PATH=ssh-agents/sign/agents`. OpenBao takes the same commands with `bao` in place of `vault`.
+
+`WAG_ISSUER_AUDIENCE` is an audience of its own: never a resource in `WAG_CONFIG`, the relay's address or the
+sign-in's client or audience (the relay refuses those). The role takes only tokens with `token_use` `issuer_login`,
+which the agents' access tokens, signed by the same key, never carry: neither an access token nor a person's token
+logs in on it. It signs only the principal the login token names (`allowed_users` from its `principal` claim), each
+starting `agent-` here (`bound_claims`: name the agents' principals so, or change the pattern), with the agent's name
+`wag:<name>` as the key ID, so that sshd's log names the agent.
 
 #### The agents' provisioner in step-ca
 
-An OIDC provisioner of its own, whose client ID is `WAG_ISSUER_AUDIENCE` and whose configuration endpoint is the relay's
-`https://ssh.example.com/.well-known/openid-configuration`, with an SSH template that takes the principal from the
-token (agents have no e-mail address):
+An OIDC provisioner of its own, whose client ID is `WAG_ISSUER_AUDIENCE` and whose configuration endpoint is the
+relay's, with an SSH template that takes only the relay's login tokens and signs the one principal they name:
 
-```json
-{ "type": "{{ .Type }}", "keyId": "{{ .Token.sub }}", "principals": [ "{{ .Token.principal }}" ] }
+```sh
+cat > agents-ssh.tpl <<'EOF'
+{{- if or (ne .Token.token_use "issuer_login") (not (hasPrefix "wag:" .Token.sub)) (not (hasPrefix "agent-" .Token.principal)) }}
+  {{- fail "only the relay's login tokens for its agents" }}
+{{- end }}
+{ "type": {{ toJson .Type }}, "keyId": {{ toJson .Token.sub }}, "principals": [ {{ toJson .Token.principal }} ],
+  "extensions": { "permit-pty": "" } }
+EOF
+step ca provisioner add agents --type OIDC --client-id shellsetu-agents --client-secret unused \
+  --configuration-endpoint "https://ssh.example.com/.well-known/openid-configuration" \
+  --ssh-template agents-ssh.tpl --ssh-user-default-dur 10m --ssh-user-max-dur 10m
 ```
+
+then restarts step-ca and sets `WAG_ISSUER_AUDIENCE=shellsetu-agents`. A provisioner on the people's step-ca signs
+with the people's SSH CA: ideally the agents have a step-ca, and so a CA, of their own.
+
+The relay's check that an agent's `principal` is no person's sees only what its own settings fix
+(`LOCAL_CA_PRINCIPALS`, `VAULT_SSH_PRINCIPALS`, `STEP_CA_PRINCIPALS`, and with `LOCAL_CA_USER_PRINCIPAL` the
+people's names). What the people's Vault role or step-ca provisioner grant from a person's own token (an
+`allowed_users` template, a template that takes a claim) is theirs to decide: keep the agents' principals out of
+the people's reach there too, for example by a prefix such as `agent-` that no person's name has and the people's
+role does not allow, and a CA of the agents' own.
 
 The remote MCP server that agents reach (a service of its own that uses the relay as the command-line client does)
 comes in the next release. The settings are in [Environment variables](#environment-variables) under `WAG_*`, and
@@ -2144,10 +2200,10 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_ACCESS` | `off` | `on` lets AI agents exchange a Workload Authorization Grant (WAG) from a registered issuer for a short-lived access token of the relay's, at `POST /api/v1/oauth/token`, with metadata at `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` and keys at `/.well-known/jwks.json`; the access token then works on the agent API ([AI agents with WAG](#ai-agents-with-wag)). Needs sign-in, `AGENT_ACCESS=on`, `PUBLIC_HOST` (the issuer is `https://PUBLIC_HOST`), `WAG_CONFIG` and `RELAY_SIGNING_KEY`; anything missing leaves it off |
 | `WAG_CONFIG` | unset | path to a JSON file `{"registrations": [...], "agents": [...]}`: the registrations in oauth-wag's shape, and the relay's agents each grant maps to (name, registration, agent_id and/or subject, optional workspace and tenant, principal, targets). Registrations, in oauth-wag's shape: each trusted issuer with its keys, tenant pin, profile (`claude_tag` is opt-in) and policy. A policy must name agents (subjects, a subject prefix or claims such as `workspace`), never the issuer alone, and must list the `resources` its agents may ask for ([AI agents with WAG](#ai-agents-with-wag)) |
 | `RELAY_SIGNING_KEY` | unset | the relay's ES256 key for its access tokens: `file:/path` to a P-256 private key only its owner may read, or `awskms:`, `gcpkms:` or `azurekv:` as for `LOCAL_CA_KEY` (read in the background; tokens wait for it) |
-| `WAG_ISSUER_AUDIENCE` | unset | the audience of the login tokens the relay makes for its agents' certificates ([AI agents with WAG](#ai-agents-with-wag)): the agents' Vault or OpenBao role's `bound_audiences`, or step-ca's agent provisioner's client ID. Required with WAG and `CERT_ISSUER` `vault`, `openbao` or `step-ca` |
+| `WAG_ISSUER_AUDIENCE` | unset | the audience of the login tokens the relay makes for its agents' certificates ([AI agents with WAG](#ai-agents-with-wag)): the agents' Vault or OpenBao role's `bound_audiences`, or step-ca's agent provisioner's client ID. An audience of its own: never a resource of `WAG_CONFIG`, the relay's address, or the sign-in's client ID or audience. Required with WAG and `CERT_ISSUER` `vault`, `openbao` or `step-ca` |
 | `WAG_VAULT_JWT_MOUNT` | unset | Vault's or OpenBao's JWT auth mount for the relay's agents, which trusts the relay's keys: not `VAULT_JWT_MOUNT`. Required with WAG and `CERT_ISSUER` `vault` or `openbao` |
 | `WAG_VAULT_JWT_ROLE` | unset | the role on that mount. Required with it |
-| `WAG_VAULT_SSH_SIGN_PATH` | `VAULT_SSH_SIGN_PATH` | the SSH secrets engine's sign path for agents' certificates, e.g. `ssh-agents/sign/agents` |
+| `WAG_VAULT_SSH_SIGN_PATH` | unset | the SSH secrets engine's sign path for agents' certificates, e.g. `ssh-agents/sign/agents`: not `VAULT_SSH_SIGN_PATH`. Required with `WAG_VAULT_JWT_MOUNT` |
 | `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m`. No refresh token is issued |
 | `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests one client network (an IPv6 /64, an IPv4 address) may make in a sliding minute, `10` to `6000`; over it the token endpoint answers 429. Raise it for a platform that runs many agents behind few addresses |
 | `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |

@@ -47,6 +47,10 @@ const (
 	messageRefused = "WAG refused"
 	// keyRegistration names the matched issuer registration, in the log and in the access token's wag claim.
 	keyRegistration = "registration"
+	keyAgentID      = "agent_id"
+	keySubject      = "subject"
+	keyWorkspace    = "workspace"
+	keyTenant       = "tenant"
 	// replayCapacity bounds the grant identifiers remembered in memory.
 	replayCapacity = 200_000
 	// keyRetry is how often a key service's public key is asked for until it answers.
@@ -95,7 +99,7 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 		return nil, fmt.Errorf("WAG_CONFIG: %w", err)
 	}
 	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator,
-		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: listedResources(cfg.Registrations)}
+		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: config.ListedResources(cfg.Registrations)}
 	if err := a.useKey(cfg.SigningKey, opt); err != nil {
 		return nil, err
 	}
@@ -240,8 +244,8 @@ func (a *Authority) issue(ctx context.Context, grant *wag.Grant, name, resource 
 	claims := map[string]any{
 		"iss": a.issuer, "sub": SubjectPrefix + name, "agent": name, "aud": resource, "client_id": grant.Registration,
 		"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(a.lifetime).Unix(), "jti": randomID(),
-		"wag": map[string]string{keyRegistration: grant.Registration, "tenant": grant.Agent.Tenant, "workspace": grant.Workspace,
-			"agent_id": grant.AgentID, "platform": grant.Platform},
+		"wag": map[string]string{keyRegistration: grant.Registration, keyTenant: grant.Agent.Tenant, keyWorkspace: grant.Workspace,
+			keyAgentID: grant.AgentID, keySubject: grant.Subject, "platform": grant.Platform},
 	}
 	if scope != "" {
 		claims["scope"] = scope

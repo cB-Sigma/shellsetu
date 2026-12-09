@@ -143,7 +143,7 @@ INFO. The relay's agent policy refused a ticket, a WebSocket or a certificate fo
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `reason` | string | no | `agent_access_off` (403), `agent_target_not_allowed` (403: not in `AGENT_TARGETS`), `agent_network_not_allowed` (403: outside `AGENT_ALLOWED_NETWORKS`), `agent_limit` (429: sessions at once, tickets or certificates per minute), `agent_access_policy_required` (403: an access service is configured and `AGENT_REQUIRE_ACCESS_POLICY` is on) or `agent_certificates_off` (403: no certificate is signed for an agent) |
+| `reason` | string | no | `agent_access_off` (403), `agent_target_not_allowed` (403: not in `AGENT_TARGETS`), `agent_network_not_allowed` (403: outside `AGENT_ALLOWED_NETWORKS`), `agent_limit` (429: sessions at once, tickets or certificates per minute), `agent_access_policy_required` (403: an access service is configured and `AGENT_REQUIRE_ACCESS_POLICY` is on, or, for an agent of the relay's (WAG), configured at all), `agent_certificates_off` (403: no certificate is signed for an agent, or, with WAG's agents' path, none for an agent of the agent app) or `agent_not_allowed` (403: an agent of the relay's asked for something only a person may have, such as the AI suggestions) |
 | `subject` | string | yes | *(when the token names one)* the person's stable ID at the issuer (`oid` at Entra ID, `sub` elsewhere), which the limits are kept per |
 | `user` | string | yes | who asked |
 | `client` | string | yes | *(`LOG_CLIENT_ADDRESS` not `off`)* where they connected from |
@@ -755,6 +755,18 @@ told sign-in is unavailable). Alert on it: nobody can sign in while it lasts and
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `err` | string | no | why |
+
+### `sign-in refused: the name is reserved for agents`
+
+WARN. While WAG is on, a token the sign-in issuer accepted names a person whose sign-in name starts with `wag:`,
+which is how the relay's agents are known in logs, events and limits: 403 `user_name_reserved`. A person who can
+choose their own name at the issuer (some issuers let `preferred_username` be edited) tried to pass for an agent, or
+the user claim (`OIDC_USER_CLAIM`) is one such names can appear in. Look into it.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `user` | string | yes | the name the token gave |
+| `client` | string | yes | *(`LOG_CLIENT_ADDRESS` not `off`)* where they connected from |
 
 ### `the sign-in issuer can't be reached yet`
 
