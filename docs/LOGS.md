@@ -444,10 +444,12 @@ WARN, at startup. The settings passed their checks but the login key could not b
 
 INFO (DEBUG for a token that is not the gateway's at all: malformed, of a key the gateway does not have, or whose
 signature fails). A token of the gateway's the relay does not take; the request is answered 401 `sign_in_required`.
+A token the relay cannot check now because the gateway's keys cannot be read (`keys_unavailable`, answered 503) has
+no line of its own: `the gateway's keys cannot be read` is logged instead, once per failed fetch, at most every 5 s.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `reason` | string | no | `malformed`, `key_unknown`, `keys_unavailable` (answered 503, not 401), `signature_invalid`, `claims_invalid` (a claim the relay does not know, of another type, or missing), `audience_not_taken`, `expired`, `shape_unknown` (neither an agent's with a prefixed subject nor a person's via a client), `agent_not_mapped` (no entry of `agents`, or several), `person_not_linked` |
+| `reason` | string | no | `malformed`, `key_unknown`, `signature_invalid`, `claims_invalid` (a claim the relay does not know, of another type, or missing), `audience_not_taken`, `expired`, `shape_unknown` (neither an agent's with a prefixed subject nor a person's via a client), `agent_not_mapped` (no entry of `agents`, or several), `person_not_linked` |
 | `detail` | string | no | what exactly |
 | `sub` | string | yes | the token's subject, when its signature held |
 | `client_id` | string | no | the token's client, when its signature held |
@@ -519,9 +521,9 @@ INFO. A new MCP session over a limit: 429.
 ### `the relay's keys cannot be read`
 
 WARN. A fetch of the relay's metadata or key set failed, or the metadata names another issuer than
-`--authorization-server`. Keys the service already holds keep working; a token of a key it does not hold is answered
-503 with `Retry-After` (not 401, so the agent keeps its token), and the relay is asked again 5 s later at the
-earliest, by the next such request. Alert when it repeats: agents whose keys the service has not seen cannot work.
+`--authorization-server`. Keys the service already holds keep working until they are 10 minutes old, never longer
+(with or without `--gateway`); then, and for a token of a key it does not hold, it answers 503 with `Retry-After` (not
+401, so the agent keeps its token), and the relay is asked again 5 s later at the earliest, by the next such request. Alert when it repeats: agents whose keys the service has not seen cannot work.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |

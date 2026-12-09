@@ -107,6 +107,13 @@ func (k *gatewayKeys) refresh(done chan struct{}) {
 	close(done)
 }
 
+// everFetched reports whether a key set was ever fetched.
+func (k *gatewayKeys) everFetched() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return !k.at.IsZero()
+}
+
 // current are the keys held now.
 func (k *gatewayKeys) current() []jose.JSONWebKey {
 	k.mu.Lock()

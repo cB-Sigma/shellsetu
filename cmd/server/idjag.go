@@ -18,7 +18,7 @@ func clientCertificates(logger *slog.Logger, cfg config.Config, authority *agent
 		return
 	}
 	if cfg.Gateway != nil && cfg.Gateway.SSHSign {
-		access.ClientCertificates = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil, gatewaySSHOptions(cfg.Gateway)), logger)
+		access.ClientCertificates = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil, gatewaySSHOptions(cfg)), logger)
 		logger.Info("certificates of people acting through a client are signed on a path of their own", "issuer", agentauth.GatewaySSHName,
 			"principals", "", "audience", "")
 		return

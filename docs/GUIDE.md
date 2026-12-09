@@ -1728,8 +1728,9 @@ A flag given wins over its environment variable.
   MCP client finds the relay.
 - **The relay's keys** are fetched from the relay (one fetch at a time), again for a key the service does not hold (at
   most every 30 s), and when they are 10 minutes old, so that a key the relay dropped stops being trusted. While the
-  relay cannot be read, keys already held keep working, and a token of a key not held is answered 503 with
-  `Retry-After` (not 401: the token may well be good), for 5 s before the relay is asked again.
+  relay cannot be read, keys already held keep working until they are 10 minutes old, never longer (with or without
+  `--gateway`); then, and for a token of a key not held, the service answers 503 with `Retry-After` (not 401: the
+  token may well be good), for 5 s before the relay is asked again.
 - **Toward the relay** the service presents the same access token on the agent API, which checks it again with the
   agent's mapping. This departs from the letter of MCP's rule that a server uses a separate token of its own toward
   what it calls (no token passthrough), and it is still safe here: the relay is the token's issuer and the agent
@@ -2032,7 +2033,7 @@ Every refusal names its reason in the relay's or the service's log; the agent se
 | 404 | an MCP session that ended (idle or session timeout): the client starts a new one |
 | 421 | a `Host` that is not the resource's: a proxy in front must pass it on |
 | 429 | over `--max-sessions` or `--max-sessions-per-agent`, with `Retry-After` |
-| 503 | the relay's keys cannot be read and the token's key is not held, with `Retry-After: 5`: the service asks the relay again 5 s later at the earliest, so an earlier retry would only meet the same 503 |
+| 503 | the relay's keys cannot be read and the token's key is not held, or the keys held are 10 minutes old, with `Retry-After: 5`: the service asks the relay again 5 s later at the earliest, so an earlier retry would only meet the same 503 |
 
 ### Agents acting for a person (ID-JAG)
 
@@ -2393,8 +2394,8 @@ policies:
 
 The `params` naming `vault-ssh` are for `WAG_GATEWAY_SSH_SIGN=on` only; leave them out when the relay signs. With
 them, an agent's `principal` in `WAG_GATEWAY_CONFIG` must be among the policy's `params.ssh_principals`, and a person's
-`principals` among that user's `ssh_principals`: the relay asks the gateway for exactly those, and the gateway answers
-403 for any it does not allow.
+`principals` among that user's `ssh_principals`: the relay asks the gateway for those (or the ones among them a
+request names), and the gateway answers 403 for any it does not allow.
 
 #### The gateway's agents and people
 
@@ -2414,7 +2415,9 @@ them, an agent's `principal` in `WAG_GATEWAY_CONFIG` must be among the policy's 
 - **`agents`** are entries as in `WAG_CONFIG` (name, registration, `agent_id` and/or `subject`, optional `workspace`
   and `tenant`, principal, targets), matched against the token's `wag` object: `registration` is the gateway's
   registration name, `subject` the agent's own `sub` there. An entry without `tenant` matches any tenant of its
-  registration; pin one where the registration serves several. Exactly one entry must match; the agent is then
+  registration; pin one where the registration serves several. Two entries may differ by `tenant` alone (the same
+  `agent_id` in two tenants is then two agents of the relay's), but an entry without `tenant` clashes with every entry
+  of its registration that matches the same agent. Exactly one entry must match; the agent is then
   `wag:<name>` everywhere at the relay, held to its mapping and the agent policy, and nobody else is: a name that
   reads as `wag:…` is never a person's.
 - **`people`** link a gateway user (the token's `sub`, which the gateway's own links made from the person's identity
@@ -2462,18 +2465,27 @@ Two ways, chosen per relay:
   `WAG_VAULT_*`. It must
   be a key of its own: at every fetch of the gateway's key set the relay checks that the gateway does not publish it
   (the same public key, or its key ID), and if it ever does, stops signing login tokens and logs an error (`the
-  gateway publishes the relay's login key: login tokens are no longer signed`) until it restarts.
+  gateway publishes the relay's login key: login tokens are no longer signed`) until it restarts. Nor does it sign
+  one before that check has passed once on a key set it fetched: until then (just after startup, or while the gateway's
+  key set cannot be read) those paths answer 503 `issuer_unavailable` with `Retry-After: 1`.
 - **The gateway signs** (`WAG_GATEWAY_SSH_SIGN=on`): the relay forwards the access token, with the key and the
-  principals its mapping allows (the agent's principal; the person's `principals` in `WAG_GATEWAY_CONFIG`, required
-  then), to the gateway's `POST <issuer>/ssh/sign`, and takes back only a user certificate for that key, with none but
-  those principals, that does not outlive the token (and is not valid forever), signed by the CA it names (or by
+  principals asked for that its mapping allows (the agent's principal; among the person's `principals` in
+  `WAG_GATEWAY_CONFIG`, required then, those the request names, or all of them when it names none; a request that
+  names only others is refused, never sent with no principals), to the gateway's `POST <issuer>/ssh/sign`, and takes
+  back only a user certificate for that key, with none but those principals, that outlives neither the token nor the
+  relay's own certificate lifetime from the moment it asked (`LOCAL_CA_TTL` when the local CA is set, else its default
+  of 8 hours; a minute's slack for the CA's clock) and is not valid forever, signed by the CA it names (or by
   `WAG_GATEWAY_SSH_CA_KEY`, an authorized_keys line, when set: recommended), with no extension but
   `WAG_GATEWAY_SSH_EXTENSIONS` (default `permit-pty`, as the relay's own CA grants; port, agent or X11 forwarding only
   when listed there) and no critical option but `source-address`, which only narrows. The gateway's policy for the
-  resource must name an SSH backend, with the resource in `WAG_GATEWAY_AUDIENCE` as its `params.ssh_resource` (a
-  resource dedicated to SSH, which the MCP service's is). No login key then. The relay's narrowing is no hard bound:
-  anything that holds a token for that resource (the MCP service, or the agent itself) can call `/ssh/sign` directly;
-  the gateway's own `ssh_principals` (the policy's for agents, the user's for people) are the real bound. A 4xx of
+  resource must name an SSH backend, with the resource in `WAG_GATEWAY_AUDIENCE` as its `params.ssh_resource`. No
+  login key then. The trade-off: that resource is the MCP service's, so every token the gateway issues for the MCP
+  service can also get a certificate from `/ssh/sign`, and the relay's narrowing is no hard bound: anything that
+  holds such a token (the MCP service, or the agent itself) can call `/ssh/sign` directly, for any principal the
+  gateway allows, without the relay. The gateway's own `ssh_principals` (the policy's for agents, the user's for
+  people) are the real bound, and its CA signs for them. So with this choice, set `WAG_GATEWAY_SSH_CA_KEY` (the
+  relay then takes no certificate of another CA) and keep the gateway's `ssh_principals` as tight as the mapping: the
+  agent's one principal, the person's own accounts, never more. A 4xx of
   the gateway's (a key type its CA does not sign, an RSA key under 2048 bits) is a refusal, not an outage.
 
 #### The remote MCP service with the gateway
@@ -2509,7 +2521,7 @@ with.
 | --- | --- |
 | `malformed` | not a compact JWS signed ES256 or EdDSA, `typ` not `at+jwt`, a `crit` header, or no `kid` |
 | `key_unknown` | the gateway's key set has no key with this `kid` |
-| `keys_unavailable` | the key set cannot be fetched now, and the keys held (if any) are older than 10 minutes: 503 `temporarily_unavailable` with `Retry-After: 1` |
+| `keys_unavailable` | the key set cannot be fetched now, and the keys held (if any) are older than 10 minutes: 503 `temporarily_unavailable` with `Retry-After: 1`. Not logged for each token: the WARN `the gateway's keys cannot be read` is, once per failed fetch |
 | `signature_invalid` | the signature does not verify, or the key is for another algorithm |
 | `claims_invalid` | a claim the relay does not know, of another type, or `iss`, `sub`, `jti`, `client_id` or `iat` missing: a gateway newer than the relay may add claims |
 | `audience_not_taken` | `aud` is not in `WAG_GATEWAY_AUDIENCE`: ask the gateway for the MCP service's resource |
@@ -3138,7 +3150,7 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_GATEWAY_AUDIENCE` | unset | gateway mode: the resources whose gateway tokens the relay takes, comma-separated canonical https URLs: the services that front it, such as the MCP service |
 | `WAG_GATEWAY_CONFIG` | unset | gateway mode: JSON file `{"agents": [...], "people": [...]}`: the gateway's agents mapped as in `WAG_CONFIG`, and gateway users linked to the relay's people (`user`, `relay_user`, optional `identity_provider` and `principals`) |
 | `WAG_GATEWAY_LOGIN_KEY` | unset | gateway mode with `CERT_ISSUER` `vault`, `openbao` or `step-ca`: the key (as `RELAY_SIGNING_KEY` is given) that signs only the relay's one-minute login tokens for its certificate paths, never an access token; one the gateway never publishes. Unset: those paths are off |
-| `WAG_GATEWAY_SSH_SIGN` | `off` | gateway mode: `on` has the gateway sign certificates (`POST <issuer>/ssh/sign`) for the principals the relay's mapping allows |
+| `WAG_GATEWAY_SSH_SIGN` | `off` | gateway mode: `on` has the gateway sign certificates (`POST <issuer>/ssh/sign`) for the principals asked for that the relay's mapping allows, valid no longer than the token or the relay's own certificate lifetime. Any holder of a token for the resource can call `/ssh/sign` itself: set `WAG_GATEWAY_SSH_CA_KEY` and keep the gateway's `ssh_principals` tight ([WAG through wag-gateway](#wag-through-wag-gateway)) |
 | `WAG_GATEWAY_SSH_EXTENSIONS` | `permit-pty` | with `WAG_GATEWAY_SSH_SIGN=on`: the only extensions a certificate from the gateway may carry, comma-separated: `permit-pty`, `permit-X11-forwarding`, `permit-agent-forwarding`, `permit-port-forwarding`, `permit-user-rc` |
 | `WAG_GATEWAY_SSH_CA_KEY` | unset | with `WAG_GATEWAY_SSH_SIGN=on`: the gateway CA's public key (an authorized_keys line); set, a certificate signed by any other CA is refused. Recommended |
 | `VAULT_ADDR` | unset | **switches certificates on** (needs sign-in): Vault's address, e.g. `https://vault.example`. The relay calls it to sign (and must reach it and trust its TLS certificate); the browser calls it for the keychain and while the relay cannot reach it, so Vault must also allow this page's origin (CORS). A `VAULT_ADDR` that is in the environment for another reason (a platform that sets it for every workload) switches this on too, and then needs the `OIDC_*` settings and the two `VAULT_*` ones below, or the relay refuses everything |

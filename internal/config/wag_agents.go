@@ -208,7 +208,7 @@ func clashProblem(agent WAGAgent, earlier []WAGAgent) string {
 			return fmt.Sprintf("has two agents named %q", agent.Name)
 		}
 		if other.Registration == agent.Registration && overlaps(other.AgentID, agent.AgentID) && overlaps(other.Subject, agent.Subject) &&
-			overlaps(other.Workspace, agent.Workspace) {
+			overlaps(other.Workspace, agent.Workspace) && overlaps(other.Tenant, agent.Tenant) {
 			return fmt.Sprintf("has agents %q and %q that can match the same agent", other.Name, agent.Name)
 		}
 	}

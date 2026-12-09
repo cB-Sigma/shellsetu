@@ -189,7 +189,12 @@ func (l *loader) gatewaySSHSign(problems *problemList) bool {
 
 // gatewayAudiences reads WAG_GATEWAY_AUDIENCE: canonical https URLs, comma-separated, none the relay or the gateway.
 func (l *loader) gatewayAudiences(g *WAGGateway, problems *problemList) []string {
-	list := trimmedList(l.required(keyGatewayAudience, problems))
+	value := l.required(keyGatewayAudience, problems)
+	list := trimmedList(value)
+	if value != "" && !slices.ContainsFunc(list, func(audience string) bool { return audience != "" }) {
+		problems.add("%s names no audience, only commas or spaces", keyGatewayAudience)
+		return nil
+	}
 	for _, audience := range list {
 		if !canonicalHTTPS(audience) || audience == g.RelayIssuer || audience == g.Issuer {
 			problems.add("%s has %q, which is not the canonical https URL of a service that fronts the relay", keyGatewayAudience, audience)

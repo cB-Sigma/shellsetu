@@ -80,9 +80,11 @@ type Authority struct {
 	// persons is the ID-JAG part (IDJAG_CONFIG); nil when off.
 	persons *persons
 	// gateway, in gateway mode, verifies the wag-gateway's tokens (gateway.go); nil otherwise. loginKeyRefused is set
-	// once the gateway was seen publishing the login key.
+	// once the gateway was seen publishing the login key; loginKeyChecked once a key set fetched from the gateway was
+	// seen not to, and no login token is signed before.
 	gateway         *gateway
 	loginKeyRefused atomic.Bool
+	loginKeyChecked atomic.Bool
 }
 
 // Options are what New needs besides the configuration.
@@ -218,7 +220,7 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 		return Token{}, &wag.Error{Code: wag.CodeInvalidGrant, Reason: wag.ReasonInternal, Description: "this relay issues no access tokens: its gateway does"}
 	}
 	if !a.Ready() {
-		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the authorization server's signing key is not ready", Err: errKeyNotReady}
+		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the authorization server's signing key is not ready", Err: ErrKeyNotReady}
 	}
 	if resource != "" && !httpsResource(resource) {
 		refusal := &wag.Error{Code: "invalid_target", Reason: wag.ReasonResourceNotAllowed, Description: "the resource must be an absolute https URI without a fragment"}
@@ -299,12 +301,11 @@ func (a *Authority) issue(ctx context.Context, grant *wag.Grant, name, resource 
 
 // sign writes claims as an ES256 JWT of type typ under the relay's key.
 func (a *Authority) sign(ctx context.Context, typ string, claims map[string]any) (string, error) {
-	if a.gateway != nil && a.signer != nil {
-		// Checked again against the keys held now: a key service's key is known only once it has answered.
-		a.loginKeyClash(a.gateway.keys.current())
+	if a.gateway != nil && a.signer != nil && !a.loginKeyCheckedNow() {
+		return "", ErrKeyNotReady
 	}
 	if !a.Ready() {
-		return "", errKeyNotReady
+		return "", ErrKeyNotReady
 	}
 	_, kid, _ := a.signer.public()
 	header, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": typ, "kid": kid})
@@ -318,6 +319,16 @@ func (a *Authority) sign(ctx context.Context, typ string, claims map[string]any)
 		return "", err
 	}
 	return input + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+// loginKeyCheckedNow checks the login key again against the gateway's keys held now (a key service's key is known only
+// once it has answered), and reports whether it was ever checked against a key set fetched from the gateway: until
+// then the relay cannot tell whether the gateway publishes it, and signs no login token.
+func (a *Authority) loginKeyCheckedNow() bool {
+	if a.gateway.keys.everFetched() {
+		a.loginKeyClash(a.gateway.keys.current())
+	}
+	return a.loginKeyChecked.Load()
 }
 
 // JWKS is the relay's public key set; ok is false until the key is known.

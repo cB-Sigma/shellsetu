@@ -79,6 +79,9 @@ func TestBadGatewaySettingsLeaveItOff(t *testing.T) {
 		"an http key set":          {map[string]string{keyGatewayJWKS: "http://gateway.example.com/jwks.json"}, nil, "is not an https URL"},
 		"no audience":              {map[string]string{keyGatewayAudience: ""}, nil, "WAG_GATEWAY_AUDIENCE is not set"},
 		"the relay as audience":    {map[string]string{keyGatewayAudience: "https://ssh.example.com"}, nil, "fronts the relay"},
+		"only commas":              {map[string]string{keyGatewayAudience: ","}, nil, "names no audience"},
+		"only commas and spaces":   {map[string]string{keyGatewayAudience: " , ,  "}, nil, "names no audience"},
+		"an empty audience among":  {map[string]string{keyGatewayAudience: testGatewayResource + ", ,"}, nil, "fronts the relay"},
 		"no agent access":          {map[string]string{keyAgentAccess: ""}, nil, "needs AGENT_ACCESS=on"},
 		"ssh sign of another word": {map[string]string{keyGatewaySSHSign: "yes"}, nil, "is not on or off"},
 		"an unknown member":        {nil, func(d map[string]any) { d["registrations"] = []any{} }, `is not one JSON object of "agents" and "people"`},
@@ -218,6 +221,34 @@ func TestEachCertificatePathNeedsOnlyItsOwnLoginSettings(t *testing.T) {
 		}
 		g, _, warnings := gatewayWarning(gatewayEnv(t, c.document, settings))
 		if g == nil || warnings != "" {
+			t.Errorf("%s: %+v %q", name, g, warnings)
+		}
+	}
+}
+
+func TestGatewayAgentsDifferingOnlyByTenantAreTwoAgents(t *testing.T) {
+	entry := func(name, tenant string) map[string]any {
+		agent := map[string]any{"name": name, "registration": "managed", "agent_id": "agent-1", "principal": "agent-" + name, "targets": []string{"web-*"}}
+		if tenant != "" {
+			agent["tenant"] = tenant
+		}
+		return agent
+	}
+	cases := map[string]struct {
+		agents []any
+		clash  bool
+	}{
+		"two tenants":                {[]any{entry("corp", "t-corp"), entry("lab", "t-lab")}, false},
+		"one tenant twice":           {[]any{entry("corp", "t-corp"), entry("lab", "t-corp")}, true},
+		"a tenant and any tenant":    {[]any{entry("corp", "t-corp"), entry("lab", "")}, true},
+		"another agent_id, same ten": {[]any{entry("corp", "t-corp"), map[string]any{"name": "lab", "registration": "managed", "agent_id": "agent-2", "tenant": "t-corp", "principal": "agent-lab", "targets": []string{"web-*"}}}, false},
+		"another registration":       {[]any{entry("corp", ""), map[string]any{"name": "lab", "registration": "other", "agent_id": "agent-1", "principal": "agent-lab", "targets": []string{"web-*"}}}, false},
+	}
+	for name, c := range cases {
+		document := gatewayDocument()
+		document["agents"] = c.agents
+		g, _, warnings := gatewayWarning(gatewayEnv(t, document, nil))
+		if clashed := strings.Contains(warnings, "that can match the same agent"); clashed != c.clash || (g == nil) != c.clash {
 			t.Errorf("%s: %+v %q", name, g, warnings)
 		}
 	}

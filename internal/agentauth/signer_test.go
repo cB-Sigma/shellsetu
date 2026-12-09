@@ -46,7 +46,7 @@ func TestAKeyServiceSignatureIsCheckedBeforeUse(t *testing.T) {
 	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	service := &keyService{key: key}
 	signer := &serviceSigner{backend: service, logger: slog.New(slog.DiscardHandler)}
-	if _, err := signer.sign(context.Background(), digestOf("x")); err != errKeyNotReady {
+	if _, err := signer.sign(context.Background(), digestOf("x")); err != ErrKeyNotReady {
 		t.Fatalf("before load: %v", err)
 	}
 	if !signer.load(context.Background()) {

@@ -50,21 +50,29 @@ func TestTheServiceRefusesEveryOtherGatewayToken(t *testing.T) {
 		token, _ := gateway.PersonToken("ada", "app-1", "corp", devauth.GatewayToken{Audience: w.resource, Changes: changes})
 		return token
 	}
+	idjag := func(user string) map[string]any {
+		return map[string]any{"identity_provider": "corp", "iss": "https://idp.example.test", "sub": "u-ada", "user": user,
+			"client_id": "app-1", "policy": "people"}
+	}
 	other, _ := devauth.NewGateway(gateway.Issuer, true)
 	forged, _ := other.AgentToken("managed", "agent-1", nil, devauth.GatewayToken{Audience: w.resource})
 	for name, token := range map[string]string{
-		"another resource":     agent(map[string]any{"aud": "https://elsewhere.example.test/mcp"}),
-		"two audiences":        agent(map[string]any{"aud": []string{w.resource}}),
-		"expired":              agent(map[string]any{"exp": time.Now().Add(-time.Hour).Unix()}),
-		"an unknown claim":     agent(map[string]any{"role": "admin"}),
-		"an original subject":  agent(map[string]any{"sub": "agent-1"}),
-		"an agent with act":    agent(map[string]any{"act": map[string]string{"sub": "app-1"}}),
-		"a person without act": person(map[string]any{"act": nil}),
-		"another actor":        person(map[string]any{"act": map[string]string{"sub": "app-2"}}),
-		"both shapes":          person(map[string]any{"wag": map[string]any{"sub": "x"}}),
-		"another issuer":       agent(map[string]any{"iss": "https://gateway.example.test"}),
-		"another key":          forged,
-		"the relay's kind":     w.relay.token(t, w.resource, "deploy", nil, nil),
+		"another resource":      agent(map[string]any{"aud": "https://elsewhere.example.test/mcp"}),
+		"two audiences":         agent(map[string]any{"aud": []string{w.resource}}),
+		"expired":               agent(map[string]any{"exp": time.Now().Add(-time.Hour).Unix()}),
+		"an unknown claim":      agent(map[string]any{"role": "admin"}),
+		"an original subject":   agent(map[string]any{"sub": "agent-1"}),
+		"an agent with act":     agent(map[string]any{"act": map[string]string{"sub": "app-1"}}),
+		"a person without act":  person(map[string]any{"act": nil}),
+		"another actor":         person(map[string]any{"act": map[string]string{"sub": "app-2"}}),
+		"both shapes":           person(map[string]any{"wag": map[string]any{"sub": "x"}}),
+		"another issuer":        agent(map[string]any{"iss": "https://gateway.example.test"}),
+		"an agent with idjag":   agent(map[string]any{"idjag": idjag("ada")}),
+		"another client_id":     agent(map[string]any{"client_id": "wag:other"}),
+		"an unprefixed client":  agent(map[string]any{"client_id": "managed"}),
+		"another user in idjag": person(map[string]any{"idjag": idjag("bob")}),
+		"another key":           forged,
+		"the relay's kind":      w.relay.token(t, w.resource, "deploy", nil, nil),
 	} {
 		if response := w.post(t, "/mcp", token, nil); response.StatusCode != http.StatusUnauthorized {
 			t.Errorf("%s: %d", name, response.StatusCode)
