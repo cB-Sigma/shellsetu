@@ -343,8 +343,7 @@ func (r *Relay) knownReaches(ctx context.Context, host string, dialled []netip.A
 	defer cancel()
 	addresses, err := lookupWith(ctx, strings.TrimSuffix(host, "."), r.knownResolver())
 	if err != nil {
-		var dns *net.DNSError
-		if errors.As(err, &dns) && dns.IsNotFound {
+		if notFound(err) {
 			return false, nil
 		}
 		return false, err
@@ -363,8 +362,43 @@ func (r *Relay) knownResolver() Resolver {
 		resolver = strictSystemResolver
 	}
 	return func(ctx context.Context, host string) ([]netip.Addr, error) {
-		return resolver.LookupNetIP(ctx, "ip", host)
+		return lookupEachFamily(ctx, resolver, host)
 	}
+}
+
+// lookupEachFamily resolves host's IPv4 and IPv6 addresses in two lookups of their own, at once, and answers them
+// together: an error when either family failed for a reason other than having no such name or no address of that
+// family; "not found" only when neither has an address. One "ip" lookup cannot be read this way: Go's resolver
+// answers it with the error of whichever family's answer came last, so a SERVFAIL for one family and no data for
+// the other came back as "not found" when the no-data answer arrived second, and a known server whose addresses
+// could not be asked passed for one without any.
+func lookupEachFamily(ctx context.Context, resolver *net.Resolver, host string) ([]netip.Addr, error) {
+	type answer struct {
+		addresses []netip.Addr
+		err       error
+	}
+	six := make(chan answer, 1)
+	go func() {
+		addresses, err := resolver.LookupNetIP(ctx, "ip6", host)
+		six <- answer{addresses, err}
+	}()
+	four, err := resolver.LookupNetIP(ctx, "ip4", host)
+	v6 := <-six
+	switch {
+	case err != nil && !notFound(err):
+		return nil, err
+	case v6.err != nil && !notFound(v6.err):
+		return nil, v6.err
+	case err != nil && v6.err != nil:
+		return nil, err
+	}
+	return append(four, v6.addresses...), nil
+}
+
+// notFound: err says the name, or an address of the family asked for, does not exist.
+func notFound(err error) bool {
+	var dns *net.DNSError
+	return errors.As(err, &dns) && dns.IsNotFound
 }
 
 // hostKey is how a host is spelled for comparing: an IP address unmapped and without a zone, a name in lower case

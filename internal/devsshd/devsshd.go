@@ -73,6 +73,10 @@ type Options struct {
 	// the way sudo does, and says whether the answer was this password. Nothing is run with any privilege. It also
 	// installs bin/fakeagain, which asks for the same password as "Password (again): ".
 	SudoPassword string
+	// SFTPHold, when set, is a file whose existence pauses SFTP: while it exists, no SFTP request is read (a transfer
+	// under way stays under way, its client waiting); once it is removed, SFTP goes on where it was. Shells and other
+	// channels are not affected. It lets a test act on a transfer in progress however fast transfers are.
+	SFTPHold string
 	// Algorithms replaces those of x/crypto's default lists it sets (key exchanges, ciphers, MACs and the signatures
 	// accepted from users; not HostKeys, which follow the host key), to stand in for an old or unusual server. Unset:
 	// the library's defaults, which put the post-quantum mlkem768x25519-sha256 first.
@@ -569,7 +573,11 @@ func (st *sessionState) subsystem(request *ssh.Request) {
 		reply(request, false)
 		return
 	}
-	server, err := sftp.NewServer(st.channel, sftp.WithServerWorkingDirectory(st.server.Root))
+	var channel io.ReadWriteCloser = st.channel
+	if hold := st.server.opts.SFTPHold; hold != "" {
+		channel = heldChannel{Channel: st.channel, hold: hold}
+	}
+	server, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(st.server.Root))
 	if err != nil {
 		reply(request, false)
 		return
@@ -581,6 +589,24 @@ func (st *sessionState) subsystem(request *ssh.Request) {
 		_ = server.Close()
 		close(st.done)
 	}()
+}
+
+// heldChannel is an SFTP channel that is not read while the hold file exists (Options.SFTPHold).
+type heldChannel struct {
+	ssh.Channel
+	hold string
+}
+
+// holdPoll is how often a held channel looks whether its hold file is gone.
+const holdPoll = 5 * time.Millisecond
+
+func (h heldChannel) Read(data []byte) (int, error) {
+	for {
+		if _, err := os.Stat(h.hold); err != nil {
+			return h.Channel.Read(data)
+		}
+		time.Sleep(holdPoll)
+	}
 }
 
 // The shells a session runs: bash where there is one, sh otherwise and for commands.
