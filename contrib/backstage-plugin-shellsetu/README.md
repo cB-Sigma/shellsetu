@@ -49,6 +49,25 @@ To try them in a Backstage 1.57 app (new backend system and new frontend system)
 The workflow `.github/workflows/backstage-plugins.yml` runs the same on every pull request and push that touches this
 folder.
 
+### Dependency advisories
+
+`overrides` in `package.json` lift vulnerable transitive packages where the newer version keeps the API its parent
+calls; each one was checked against the code that uses it. These advisories remain, because their only fix is a major
+version that Backstage does not support yet or that breaks the package that uses it (`npm audit` lists them):
+
+- `react-router` 6 (GHSA-x8j4-g9rr-8j87, GHSA-wrjc-x8rr-h8h6, GHSA-7m2v-44vx-v55w, GHSA-337j-9hxr-rhxg): fixed in 7 only,
+  and Backstage apps run React Router 6. Here it is a development dependency; the frontend plugin takes it as a peer
+  dependency, so a Backstage app uses its own copy.
+- `tar` 7 under `@backstage/backend-defaults` (the node-tar extraction advisories): fixed in 8 only, whose `Parser`
+  no longer works with the URL reader's `TarArchiveResponse`. It comes in through `@backstage/backend-test-utils`, for
+  the tests here, which read no archives; a Backstage backend uses its own `backend-defaults`.
+- `glob` 7 and 8 (GHSA-c6wh-w8c3-cv3g) under `npm-packlist`, `replace-in-file` and `react-dev-utils`, all part of
+  `@backstage/cli`: the fixed glob has a different API. Build tooling only, and it needs an absolute `ignore` pattern
+  under a folder whose path contains braces.
+- `uuid` 3 under `@material-table/core` (GHSA-w5hq-g745-h8pq): uuid 11 drops the call material-table makes, and the
+  flaw needs a `buf` argument that material-table never passes.
+- `elliptic` (GHSA-848j-6mx2-7j84, low) in the browser polyfills of `@backstage/cli`: no fixed version exists.
+
 ## Releasing
 
 The three packages are released together, with one version.
