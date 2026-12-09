@@ -84,6 +84,7 @@ func NewRouter(deps Deps) http.Handler {
 	}
 	deps.Keychain = deps.Keychain.checkedFor(deps.PublicHost)
 	deps.Relay.keychain = deps.Keychain
+	deps.Relay.wag = deps.WAG
 	if deps.Events != nil {
 		deps.Relay.events = deps.Events
 	}

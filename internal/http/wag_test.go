@@ -77,7 +77,8 @@ func wagSettings(t *testing.T, issuer *devauth.WAGIssuer, signingKey config.Rela
 		signingKey = config.RelaySigningKey{Source: config.KeySourceFile, Private: config.NewSigningKey(key)}
 	}
 	return &config.WAG{Issuer: testRelayIssuer, TokenEndpoint: testRelayIssuer + config.WAGTokenPath, TokenLifetime: 5 * time.Minute, TokenRequestsPerMinute: testTokensPerMinute,
-		Registrations: []json.RawMessage{registration}, RegistrationNames: []string{"agents"}, SigningKey: signingKey}
+		Registrations: []json.RawMessage{registration}, RegistrationNames: []string{"agents"}, SigningKey: signingKey,
+		Agents: []config.WAGAgent{{Name: "deploy", Registration: "agents", AgentID: "agent-1", Principal: "agent-deploy", Targets: []string{"web-*"}}}}
 }
 
 func newWAGWorld(t *testing.T) *wagWorld {
@@ -164,7 +165,7 @@ func checkAccessClaims(t *testing.T, claims map[string]any) {
 	exp, _ := claims["exp"].(float64)
 	iat, _ := claims["iat"].(float64)
 	if claims["iss"] != testRelayIssuer || claims["aud"] != testResource || claims["client_id"] != "agents" || claims["scope"] != "ssh" ||
-		!strings.Contains(claims["sub"].(string), "wimse://example.test/agent/agent-1") || exp-iat != 300 || claims["jti"] == "" {
+		claims["sub"] != "wag:deploy" || claims["agent"] != "deploy" || exp-iat != 300 || claims["jti"] == "" {
 		t.Errorf("claims %v", claims)
 	}
 	if wag["registration"] != "agents" || wag["tenant"] != "tenant-1" || wag["workspace"] != "wrkspc_1" || wag["agent_id"] != "agent-1" ||

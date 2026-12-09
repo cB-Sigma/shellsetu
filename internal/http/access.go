@@ -397,6 +397,9 @@ func (r *Relay) signedIn(w http.ResponseWriter, req *http.Request) (accessapi.Pe
 		respond.Refusal(w, http.StatusUnauthorized, codeSignInRequired, "sign in to use this service")
 		return accessapi.Person{}, oidc.Claims{}, false
 	}
+	if r.wag != nil && r.wag.IsAccessToken(strings.TrimSpace(token)) {
+		return r.signedInAgent(w, req, strings.TrimSpace(token))
+	}
 	claims, err := access.Verifier.Verify(req.Context(), strings.TrimSpace(token))
 	if errors.Is(err, oidc.ErrUnavailable) {
 		r.logger.Warn("sign-in issuer unreachable", "err", err)

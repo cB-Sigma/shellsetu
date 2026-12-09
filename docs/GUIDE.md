@@ -1438,7 +1438,8 @@ individual Internet-Draft at the IETF (draft-carleton-workload-authz-grant). An 
 Workload Authorization Grant (an ES256 JWT of type `oauth-wag+jwt`) that names the agent; the agent presents it to an
 authorization server, which checks it and answers with an access token of its own.
 
-With `WAG_ACCESS=on` the relay is that authorization server. This first part is in place:
+With `WAG_ACCESS=on` (which needs `AGENT_ACCESS=on`: such agents are held to the [agent policy](#agents)) the relay is
+that authorization server:
 
 - `POST /api/v1/oauth/token` takes an RFC 7523 JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
   `assertion`, `resource`, optional `scope`) in the body, with no client authentication. The grant is checked by
@@ -1457,7 +1458,9 @@ With `WAG_ACCESS=on` the relay is that authorization server. This first part is 
   front of the token endpoint if it is reachable from the whole internet.
 
 Every registration names its issuer and keys, pins the tenant when the issuer is shared, and has a policy that names
-agents (never the issuer alone) and lists the `resources` they may ask for. For example:
+agents (never the issuer alone) and lists the `resources` they may ask for. Every agent the relay serves is mapped to
+an agent of its own in `agents`: a grant that matches no entry, or several, gets no token (`agent_not_mapped`, for the
+administrator to fix). For example:
 
 ```json
 {
@@ -1471,13 +1474,79 @@ agents (never the issuer alone) and lists the `resources` they may ask for. For 
         "resources": ["https://ssh.example.com/mcp"]
       }
     }
+  ],
+  "agents": [
+    {
+      "name": "deploy",
+      "registration": "managed-agents",
+      "agent_id": "agent_EXAMPLE",
+      "workspace": "wrkspc_EXAMPLE",
+      "principal": "agent-deploy",
+      "targets": ["web-*"]
+    }
   ]
 }
 ```
 
-What an agent may then do with its access token (its own SSH account and certificates, and a remote MCP server that
-uses the relay as the command-line client does) comes in the next releases; until then an access token opens nothing.
-The settings are in [Environment variables](#environment-variables) under `WAG_*`, and the log lines in [LOGS.md](LOGS.md).
+An agent entry matches on `agent_id`, `subject` (the grant's `sub`) or both, never on the registration alone, and
+optionally on `workspace` and `tenant` (which must be the registration's pinned tenant). Its `name` (lowercase letters,
+digits and hyphens) is how the relay knows it: its access tokens' subject is `wag:<name>`, and logs, events and the
+agent limits name it so, never a person. Its `principal` is the one SSH account its certificates carry: never an
+address, a system or administrative account, or anything a person's certificate can carry under the person policy
+(a fixed principal of `LOCAL_CA_PRINCIPALS`, `VAULT_PRINCIPALS` or `STEP_CA_PRINCIPALS`; with
+`LOCAL_CA_USER_PRINCIPAL=true`, any name not in `LOCAL_CA_USER_DENY`, since a person's sign-in name could become it).
+Its `targets` are the listed servers it may reach, each one `AGENT_TARGETS` allows. Two entries that one grant could
+both match are refused, as is anything else that cannot be used: WAG then stays off.
+
+With its access token as the bearer token, an agent of the relay's uses the API as the command-line client does, and
+only for what an agent may do:
+
+- `GET /api/v1/targets` lists the listed servers its mapping and `AGENT_TARGETS` both allow.
+- `POST /api/v1/relay/tickets` with `"clientKind": "agent"` opens a session to one of them under the agent policy
+  (`AGENT_MAX_SESSION`, the session and ticket limits, kept per agent); never an `addr:` target. With an access service
+  configured, the relay's agents are refused: it is asked about people only.
+- `POST /api/v1/certificates` with `"clientKind": "agent"` has its key signed for its own principal only, on the agents'
+  path. The relay never forwards the grant or the access token: with Vault, OpenBao or step-ca it logs in for the
+  agent with a token of its own, signed by `RELAY_SIGNING_KEY`, valid for a minute, for `WAG_ISSUER_AUDIENCE`, with
+  `sub` the agent's name and the claims `principal`, `registration`, `workspace`, `agent_id` and `jti`. With the relay's
+  own CA (`CERT_ISSUER=local`) the CA signs the principal itself, with none of the person policy.
+- Everything that is a person's (the AI suggestions, a keychain, personal connections) refuses it.
+
+The access token is checked on every request: the relay's own key, type `at+jwt`, within its time, for a resource a
+registration lists, and an agent the configuration still maps the same way. Renaming or removing an agent in
+`WAG_CONFIG` ends its access at the next restart, whatever tokens it holds.
+
+#### The agents' role in Vault or OpenBao
+
+Once, an administrator gives agents a JWT auth mount of their own (not the people's: a mount trusts one issuer) that
+trusts the relay's keys, a role on it, and an SSH role that signs their principals only, ideally with a CA of their
+own that servers trust for agent accounts only:
+
+```sh
+vault auth enable -path=jwt-agents jwt
+vault write auth/jwt-agents/config jwks_url="https://ssh.example.com/.well-known/jwks.json" bound_issuer="https://ssh.example.com"
+vault write auth/jwt-agents/role/agents role_type=jwt user_claim=sub bound_audiences=shellsetu-agents \
+  claim_mappings=principal=principal token_policies=ssh-agents token_ttl=60s
+vault write ssh-agents/roles/agents key_type=ca allow_user_certificates=true \
+  allowed_users_template=true allowed_users='{{identity.entity.aliases.<jwt-agents accessor>.metadata.principal}}' ttl=10m
+```
+
+and sets `WAG_ISSUER_AUDIENCE=shellsetu-agents`, `WAG_VAULT_JWT_MOUNT=jwt-agents`, `WAG_VAULT_JWT_ROLE=agents` and
+`WAG_VAULT_SSH_SIGN_PATH=ssh-agents/sign/agents`. OpenBao takes the same commands with `bao`.
+
+#### The agents' provisioner in step-ca
+
+An OIDC provisioner of its own, whose client ID is `WAG_ISSUER_AUDIENCE` and whose configuration endpoint is the relay's
+`https://ssh.example.com/.well-known/openid-configuration`, with an SSH template that takes the principal from the
+token (agents have no e-mail address):
+
+```json
+{ "type": "{{ .Type }}", "keyId": "{{ .Token.sub }}", "principals": [ "{{ .Token.principal }}" ] }
+```
+
+The remote MCP server that agents reach (a service of its own that uses the relay as the command-line client does)
+comes in the next release. The settings are in [Environment variables](#environment-variables) under `WAG_*`, and
+the log lines in [LOGS.md](LOGS.md).
 
 ## Run locally
 
@@ -2072,9 +2141,13 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `AGENT_TICKETS_PER_MINUTE` | `30` | agent tickets per person per minute |
 | `AGENT_CERTIFICATES_PER_MINUTE` | `6` | agent certificate requests per person per minute |
 | `AGENT_REQUIRE_ACCESS_POLICY` | `true` | with an access service, refuse agents unless it states a policy for them (this version's never does). No effect without one |
-| `WAG_ACCESS` | `off` | `on` lets AI agents exchange a Workload Authorization Grant (WAG) from a registered issuer for a short-lived access token of the relay's, at `POST /api/v1/oauth/token`, with metadata at `/.well-known/oauth-authorization-server` and keys at `/.well-known/jwks.json`. Needs sign-in, `PUBLIC_HOST` (the issuer is `https://PUBLIC_HOST`), `WAG_CONFIG` and `RELAY_SIGNING_KEY`; anything missing leaves it off |
-| `WAG_CONFIG` | unset | path to a JSON file `{"registrations": [...]}` in oauth-wag's shape: each trusted issuer with its keys, tenant pin, profile (`claude_tag` is opt-in) and policy. A policy must name agents (subjects, a subject prefix or claims such as `workspace`), never the issuer alone, and must list the `resources` its agents may ask for ([AI agents with WAG](#ai-agents-with-wag)) |
+| `WAG_ACCESS` | `off` | `on` lets AI agents exchange a Workload Authorization Grant (WAG) from a registered issuer for a short-lived access token of the relay's, at `POST /api/v1/oauth/token`, with metadata at `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` and keys at `/.well-known/jwks.json`; the access token then works on the agent API ([AI agents with WAG](#ai-agents-with-wag)). Needs sign-in, `AGENT_ACCESS=on`, `PUBLIC_HOST` (the issuer is `https://PUBLIC_HOST`), `WAG_CONFIG` and `RELAY_SIGNING_KEY`; anything missing leaves it off |
+| `WAG_CONFIG` | unset | path to a JSON file `{"registrations": [...], "agents": [...]}`: the registrations in oauth-wag's shape, and the relay's agents each grant maps to (name, registration, agent_id and/or subject, optional workspace and tenant, principal, targets). Registrations, in oauth-wag's shape: each trusted issuer with its keys, tenant pin, profile (`claude_tag` is opt-in) and policy. A policy must name agents (subjects, a subject prefix or claims such as `workspace`), never the issuer alone, and must list the `resources` its agents may ask for ([AI agents with WAG](#ai-agents-with-wag)) |
 | `RELAY_SIGNING_KEY` | unset | the relay's ES256 key for its access tokens: `file:/path` to a P-256 private key only its owner may read, or `awskms:`, `gcpkms:` or `azurekv:` as for `LOCAL_CA_KEY` (read in the background; tokens wait for it) |
+| `WAG_ISSUER_AUDIENCE` | unset | the audience of the login tokens the relay makes for its agents' certificates ([AI agents with WAG](#ai-agents-with-wag)): the agents' Vault or OpenBao role's `bound_audiences`, or step-ca's agent provisioner's client ID. Required with WAG and `CERT_ISSUER` `vault`, `openbao` or `step-ca` |
+| `WAG_VAULT_JWT_MOUNT` | unset | Vault's or OpenBao's JWT auth mount for the relay's agents, which trusts the relay's keys: not `VAULT_JWT_MOUNT`. Required with WAG and `CERT_ISSUER` `vault` or `openbao` |
+| `WAG_VAULT_JWT_ROLE` | unset | the role on that mount. Required with it |
+| `WAG_VAULT_SSH_SIGN_PATH` | `VAULT_SSH_SIGN_PATH` | the SSH secrets engine's sign path for agents' certificates, e.g. `ssh-agents/sign/agents` |
 | `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m`. No refresh token is issued |
 | `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests one client network (an IPv6 /64, an IPv4 address) may make in a sliding minute, `10` to `6000`; over it the token endpoint answers 429. Raise it for a platform that runs many agents behind few addresses |
 | `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |

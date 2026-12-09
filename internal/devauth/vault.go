@@ -26,6 +26,10 @@ type Vault struct {
 	// Issuer verifies the JWT a login presents; Audience is the role's bound audience.
 	Issuer   *Issuer
 	Audience string
+	// Verify, when set, verifies a login's JWT in Issuer's place (a role that trusts another issuer: the relay's own
+	// key, for its agents), and UserClaim names the claim that is the user (default preferred_username).
+	Verify    func(token string) (map[string]any, bool)
+	UserClaim string
 	// MoreAudiences are further values of the role's bound_audiences: the command-line client's audience, where its
 	// tokens are to be taken too.
 	MoreAudiences []string
@@ -55,6 +59,8 @@ type Vault struct {
 	serials uint64
 	// issued are the certificates signed so far, oldest first.
 	issued []SignedCertificate
+	// logins' claims, every login's JWT's claims as verified, oldest first (LoginClaims).
+	loginClaims []map[string]any
 	// keychainOff takes the keychain policy away from everybody (SetKeychain).
 	keychainOff bool
 	secrets     map[string]*kvSecret
@@ -232,8 +238,8 @@ func (v *Vault) login(w http.ResponseWriter, req *http.Request) {
 		vaultError(w, http.StatusBadRequest, "role not found")
 		return
 	}
-	claims, ok := v.Issuer.Verify(body.JWT)
-	user, _ := claims["preferred_username"].(string)
+	claims, ok := v.verify(body.JWT)
+	user, _ := claims[v.userClaim()].(string)
 	if !ok || !v.boundAudience(claims["aud"]) || user == "" {
 		vaultError(w, http.StatusBadRequest, "error validating token")
 		return
@@ -245,11 +251,35 @@ func (v *Vault) login(w http.ResponseWriter, req *http.Request) {
 	}
 	v.tokens[token] = &vaultToken{user: user, entity: entityID(user)}
 	v.logins++
+	v.loginClaims = append(v.loginClaims, claims)
 	if req.Header.Get("Origin") != "" {
 		v.browserLogins++
 	}
 	v.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"auth": map[string]any{"client_token": token, "lease_duration": 900, "entity_id": entityID(user)}})
+}
+
+// verify checks a login's JWT with Verify, or Issuer.
+func (v *Vault) verify(token string) (map[string]any, bool) {
+	if v.Verify != nil {
+		return v.Verify(token)
+	}
+	return v.Issuer.Verify(token)
+}
+
+// userClaim is the claim that names the user.
+func (v *Vault) userClaim() string {
+	if v.UserClaim != "" {
+		return v.UserClaim
+	}
+	return "preferred_username"
+}
+
+// LoginClaims are the claims of every JWT a login presented and the role took, oldest first.
+func (v *Vault) LoginClaims() []map[string]any {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.loginClaims)
 }
 
 // boundAudience reports whether a token's "aud" is one of the role's bound_audiences.

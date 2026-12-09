@@ -35,7 +35,7 @@ func TestTheRelaysLogLinesMatchDocsLOGS(t *testing.T) {
 	seen := logcontract.Seen{}
 	for name, scenario := range map[string]func(*testing.T) string{
 		"without an access service": loggedWithoutDirectory, "with an access service": loggedWithDirectory, "with agents": loggedWithAgents,
-		"on other ports": loggedOnOtherPorts,
+		"on other ports": loggedOnOtherPorts, "with agents of the relay's": loggedWithRelayAgents,
 	} {
 		for _, problem := range doc.Check(scenario(t), seen) {
 			t.Errorf("%s: %s", name, problem)

@@ -238,6 +238,17 @@ INFO, at startup.
 | `replay` | string | no | where used grants are remembered: `memory` or `redis` (never the URL) |
 | `signing_key_source` | string | no | `RELAY_SIGNING_KEY`'s source: `file`, `awskms`, `gcpkms` or `azurekv` |
 
+### `agents' certificates are signed on an agents' path`
+
+INFO, at startup, with WAG and certificates on: each agent of `WAG_CONFIG` has its certificates signed for its own
+principal only, by Vault's or OpenBao's agent role (`WAG_VAULT_*`), step-ca with a login token of the relay's, or the
+relay's own CA.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `issuer` | string | no | `vault`, `openbao`, `step-ca` or `local` |
+| `agents` | integer | no | how many agents `WAG_CONFIG` maps |
+
 ### `WAG access is off: its authorization server cannot be built`
 
 WARN, at startup: the settings were read but the authorization server could not be made from them. Grants are
@@ -287,6 +298,7 @@ access token.
 | --- | --- | --- | --- |
 | `registration` | string | no | the `WAG_CONFIG` registration the grant matched |
 | `agent` | string | no | the agent: its issuer, pinned tenant and subject, never the subject alone |
+| `agent_name` | string | no | the `WAG_CONFIG` agent the grant maps to; its access token's subject is `wag:<agent_name>` |
 | `workspace` | string | no | the grant's `workspace` claim, when it has one |
 | `agent_id` | string | no | the grant's `agent_id` claim, when it has one |
 | `platform` | string | no | the grant's `platform` claim, e.g. `managed_agents` |
@@ -303,7 +315,7 @@ many in a minute (429) are not logged.
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `error` | string | no | the OAuth error: `invalid_grant`, `invalid_target`, `invalid_scope`, `invalid_request`, `unsupported_grant_type`, `temporarily_unavailable` or `server_error` |
-| `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`; `request_invalid` for a request refused before its grant was looked at (not a form, a query string, a parameter repeated or missing, another grant type, a grant too large); `internal` when it is none of them |
+| `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`, `agent_not_mapped` (a good grant that matches no agent of `WAG_CONFIG`, or several: the administrator must map it); `request_invalid` for a request refused before its grant was looked at (not a form, a query string, a parameter repeated or missing, another grant type, a grant too large); `internal` when it is none of them |
 | `actor` | string | no | who must act to fix it: `platform` (the agent's), `administrator` (this relay's), or empty |
 | `cause` | string | no | detail for the operator; never the grant |
 
@@ -591,6 +603,11 @@ certificate.
 | `client_kind` | string | no | `browser`, `cli` or `agent`: what the client said it is (a claim, never a check; `browser` when it said nothing) |
 | `credential_kind` | string | no | *(sign-in)* `agent` when the token is the agent app's (`OIDC_AGENT_CLIENT_ID`), whatever the client said; `person` otherwise (GUIDE.md, "Agents") |
 | `issuer` | string | no | `vault`, `openbao`, `step-ca` or `local` |
+| `agent` | string | no | *(an agent of the relay's, WAG)* its name in `WAG_CONFIG`; `user` is then `wag:<name>` |
+| `registration` | string | no | *(an agent of the relay's)* the registration its grant matched |
+| `workspace` | string | no | *(an agent of the relay's)* its grant's `workspace`, when it had one |
+| `agent_id` | string | no | *(an agent of the relay's)* its grant's `agent_id`, when it had one |
+| `principal` | string | no | *(an agent of the relay's)* the one principal its certificate carries, from its mapping |
 
 ### `certificate refused by the issuer`
 

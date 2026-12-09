@@ -38,8 +38,11 @@ const (
 	// accessTokenType is the access token's typ (RFC 9068).
 	accessTokenType = "at+jwt"
 	// JWKSPath and MetadataPath are where the key set and the RFC 8414 metadata are served.
-	JWKSPath     = "/.well-known/jwks.json"
-	MetadataPath = "/.well-known/oauth-authorization-server"
+	JWKSPath = "/.well-known/jwks.json"
+	// OpenIDConfigurationPath is the discovery document of the relay as the issuer of its login tokens: what step-ca's
+	// OIDC provisioner and Vault's JWT auth (oidc_discovery_url) read its keys from.
+	OpenIDConfigurationPath = "/.well-known/openid-configuration"
+	MetadataPath            = "/.well-known/oauth-authorization-server"
 	// messageRefused is the log line of a refused grant or token request (docs/LOGS.md).
 	messageRefused = "WAG refused"
 	// keyRegistration names the matched issuer registration, in the log and in the access token's wag claim.
@@ -54,6 +57,8 @@ const (
 type Authority struct {
 	issuer    string
 	perMinute int
+	agents    []config.WAGAgent
+	resources []string
 	lifetime  time.Duration
 	validator *wag.Validator
 	signer    signer
@@ -89,7 +94,8 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 	if err != nil {
 		return nil, fmt.Errorf("WAG_CONFIG: %w", err)
 	}
-	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator, logger: opt.Logger, now: opt.Now}
+	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator,
+		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: listedResources(cfg.Registrations)}
 	if err := a.useKey(cfg.SigningKey, opt); err != nil {
 		return nil, err
 	}
@@ -182,13 +188,19 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 		a.logRefusal(err)
 		return Token{}, err
 	}
-	token, err := a.issue(ctx, grant, resource, scopes)
+	agent, ok := a.mapAgent(grant)
+	if !ok {
+		refusal := notMapped(grant)
+		a.logRefusal(refusal)
+		return Token{}, refusal
+	}
+	token, err := a.issue(ctx, grant, agent.Name, resource, scopes)
 	if err != nil {
 		a.logger.Error("a WAG was accepted but no access token could be signed", keyRegistration, grant.Registration, "cause", err.Error())
 		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal,
 			Description: "the access token could not be signed; the grant has been used, so present a new one", Err: err}
 	}
-	a.logger.Info("WAG accepted", keyRegistration, grant.Registration, "agent", grant.Agent.String(), "workspace", grant.Workspace,
+	a.logger.Info("WAG accepted", keyRegistration, grant.Registration, "agent", grant.Agent.String(), "agent_name", agent.Name, "workspace", grant.Workspace,
 		"agent_id", grant.AgentID, "platform", grant.Platform, "jti", grant.JTI, "scope", token.Scope, "resource", resource,
 		"expires_in", token.ExpiresIn)
 	return token, nil
@@ -222,11 +234,11 @@ func (a *Authority) logRefusal(err error) {
 
 // issue signs the access token: for resource only, as long as the configured lifetime, never longer than the grant
 // could be presented by much.
-func (a *Authority) issue(ctx context.Context, grant *wag.Grant, resource string, scopes []string) (Token, error) {
+func (a *Authority) issue(ctx context.Context, grant *wag.Grant, name, resource string, scopes []string) (Token, error) {
 	now := a.now()
 	scope := strings.Join(scopes, " ")
 	claims := map[string]any{
-		"iss": a.issuer, "sub": grant.Agent.String(), "aud": resource, "client_id": grant.Registration,
+		"iss": a.issuer, "sub": SubjectPrefix + name, "agent": name, "aud": resource, "client_id": grant.Registration,
 		"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(a.lifetime).Unix(), "jti": randomID(),
 		"wag": map[string]string{keyRegistration: grant.Registration, "tenant": grant.Agent.Tenant, "workspace": grant.Workspace,
 			"agent_id": grant.AgentID, "platform": grant.Platform},
@@ -234,20 +246,20 @@ func (a *Authority) issue(ctx context.Context, grant *wag.Grant, resource string
 	if scope != "" {
 		claims["scope"] = scope
 	}
-	signed, err := a.sign(ctx, claims)
+	signed, err := a.sign(ctx, accessTokenType, claims)
 	if err != nil {
 		return Token{}, err
 	}
 	return Token{AccessToken: signed, ExpiresIn: int(a.lifetime.Seconds()), Scope: scope}, nil
 }
 
-// sign writes claims as an ES256 JWT of type at+jwt under the relay's key.
-func (a *Authority) sign(ctx context.Context, claims map[string]any) (string, error) {
+// sign writes claims as an ES256 JWT of type typ under the relay's key.
+func (a *Authority) sign(ctx context.Context, typ string, claims map[string]any) (string, error) {
 	_, kid, ok := a.signer.public()
 	if !ok {
 		return "", errKeyNotReady
 	}
-	header, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": accessTokenType, "kid": kid})
+	header, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": typ, "kid": kid})
 	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
@@ -279,6 +291,16 @@ func (a *Authority) Metadata() map[string]any {
 		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
 		"token_endpoint_auth_methods_supported":  []string{"none"},
 		"response_types_supported":               []string{},
+	}
+}
+
+// OpenIDConfiguration is the relay's discovery document as the issuer of the login tokens it makes for certificate
+// issuers (IssuerToken): where its keys are, and that it signs ES256. It is no sign-in service: it has no
+// authorization endpoint.
+func (a *Authority) OpenIDConfiguration() map[string]any {
+	return map[string]any{
+		"issuer": a.issuer, "jwks_uri": a.issuer + JWKSPath, "id_token_signing_alg_values_supported": []string{"ES256"},
+		"response_types_supported": []string{"id_token"}, "subject_types_supported": []string{"public"},
 	}
 }
 
