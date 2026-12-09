@@ -59,6 +59,8 @@ type Config struct {
 	// Gateway is WAG through an external wag-gateway (WAG_ACCESS=gateway); nil when off. Exclusive: never with WAG or
 	// IDJAG.
 	Gateway *WAGGateway
+	// Policy is the external policy decision point (POLICY_*); nil when off.
+	Policy *Policy
 	// Keychain is where the page keeps people's keychains (KEYCHAIN_DRIVER) and when a browser keychain locks
 	// itself (KEYCHAIN_AUTOLOCK_MIN).
 	Keychain Keychain
@@ -93,6 +95,7 @@ func Load(getenv func(string) string) (Config, []string) {
 	cfg.WAG = l.wag(cfg)
 	cfg.IDJAG = l.idjag(cfg)
 	cfg.Gateway = l.gateway(cfg)
+	cfg.Policy = l.policy(cfg)
 	cfg.ClientAddressLog = l.clientAddressLog()
 	cfg.Webhook = l.webhook()
 	cfg.LogSearchURL = l.logSearchURL()

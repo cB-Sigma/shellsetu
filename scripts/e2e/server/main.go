@@ -62,10 +62,10 @@ import (
 
 // options are the command line's flags.
 type options struct {
-	listen, dist, targetList, caKey, allowed, addressList, hostList, keychainDriver, autoLock, sshTargets, wag, wagCA, wagGateway string
-	wagGatewaySSH                                                                                                                 bool
-	maxSessions                                                                                                                   int
-	keychain, stepCA, localCA, vaultUnreachable, netBird, tailscale, discovery, keychainAWS, keychainGCP, ai, verbose             bool
+	listen, dist, targetList, caKey, allowed, addressList, hostList, keychainDriver, autoLock, sshTargets, wag, wagCA, wagGateway, policy string
+	wagGatewaySSH                                                                                                                         bool
+	maxSessions                                                                                                                           int
+	keychain, stepCA, localCA, vaultUnreachable, netBird, tailscale, discovery, keychainAWS, keychainGCP, ai, verbose                     bool
 }
 
 func parseFlags() options {
@@ -94,6 +94,7 @@ func parseFlags() options {
 	flag.StringVar(&o.wag, "wag", "", "WAG mode: the relay's own agents (a stand-in platform's grants, the agent deploy for agentbox), whose remote MCP service is this resource; the grant minter's address is printed as \"wag\"")
 	flag.StringVar(&o.wagCA, "wag-ca", "", "with -wag or -wag-gateway: the SSH CA key file the relay signs the agents' certificates with")
 	flag.StringVar(&o.wagGateway, "wag-gateway", "", "gateway mode: the relay takes a stand-in wag-gateway's tokens for this resource (the remote MCP service's); printed as \"gateway <issuer> <minter> <TLS certificate file>\"")
+	flag.StringVar(&o.policy, "policy", "", "with -wag: the external policy, a stand-in decision point speaking authzen or opa (printed as \"policy <address>\" after \"wag\"), and a person of the page's (signed in with a fixed token) asked about too")
 	flag.BoolVar(&o.wagGatewaySSH, "wag-gateway-ssh", false, "with -wag-gateway: the stand-in gateway signs the certificates (WAG_GATEWAY_SSH_SIGN)")
 	flag.BoolVar(&o.verbose, "verbose", false, "log at info level: the relay's opened and closed lines, with how a session ended (for running it by hand; the suite does not)")
 	flag.Parse()
@@ -196,7 +197,7 @@ func accessOf(o options, fakes *signedIn, address string, logger *slog.Logger) (
 		return gateway.access, gateway
 	}
 	if o.wag != "" {
-		wag, err := newWAGRelay(wagOrigin(address), o.wag, o.wagCA, logger)
+		wag, err := newWAGRelay(wagOrigin(address), o.wag, o.wagCA, o.policy, logger)
 		if err != nil {
 			fail(err)
 		}

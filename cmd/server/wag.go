@@ -9,6 +9,7 @@ import (
 	"github.com/cb-sigma/shellsetu/internal/certs"
 	"github.com/cb-sigma/shellsetu/internal/config"
 	httpapi "github.com/cb-sigma/shellsetu/internal/http"
+	"github.com/cb-sigma/shellsetu/internal/policy"
 )
 
 // The log's message and keys for the certificate paths of agents (docs/LOGS.md).
@@ -21,11 +22,11 @@ const (
 // newWAG builds the authorization server for agents that present a Workload Authorization Grant, or nil when WAG is
 // off (config.WAG says why, in a warning) or cannot be built. It never waits: a key service's public key is read in
 // the background, and issuers' key sets when the first grant arrives.
-func newWAG(ctx context.Context, logger *slog.Logger, cfg *config.WAG, people *config.IDJAG) *agentauth.Authority {
+func newWAG(ctx context.Context, logger *slog.Logger, cfg *config.WAG, people *config.IDJAG, point *policy.Point) *agentauth.Authority {
 	if cfg == nil {
 		return nil
 	}
-	authority, err := agentauth.New(cfg, agentauth.Options{Logger: logger, IDJAG: people})
+	authority, err := agentauth.New(cfg, agentauth.Options{Logger: logger, IDJAG: people, Policy: point})
 	if err != nil {
 		logger.Warn("WAG access is off: its authorization server cannot be built", "cause", err.Error())
 		return nil
@@ -186,7 +187,11 @@ func newGateway(ctx context.Context, logger *slog.Logger, cfg *config.WAGGateway
 // agentAuthority builds the relay's authority for agents and people via clients (WAG and ID-JAG, or gateway mode;
 // nil for none) and sets their certificate paths on access.
 func agentAuthority(ctx context.Context, logger *slog.Logger, cfg config.Config, access *httpapi.Access) *agentauth.Authority {
-	authority := newWAG(ctx, logger, cfg.WAG, cfg.IDJAG)
+	var point *policy.Point
+	if access != nil {
+		point = access.Policy
+	}
+	authority := newWAG(ctx, logger, cfg.WAG, cfg.IDJAG, point)
 	if cfg.Gateway != nil {
 		authority = newGateway(ctx, logger, cfg.Gateway)
 	}
