@@ -84,7 +84,10 @@ func TestBadIDJAGSettingsTurnIDJAGOffButNotWAG(t *testing.T) {
 			d["verifier"] = map[string]any{"issuer": "https://ssh.example.com", "resources": []string{testIDJAGResource}, "allow_loopback": true}
 		}, "development only"},
 		"an unknown member": {func(d map[string]any) { d["extra"] = true }, "is not one JSON object"},
-		"no links":          {func(d map[string]any) { d["links"] = []any{} }, "at least one registration, client and link"},
+		"single use off": {func(d map[string]any) {
+			d["verifier"] = map[string]any{"issuer": "https://ssh.example.com", "resources": []string{testIDJAGResource}, "single_use": false}
+		}, "turns single_use off"},
+		"no links": {func(d map[string]any) { d["links"] = []any{} }, "at least one registration, client and link"},
 		"a URL client": {func(d map[string]any) {
 			d["clients"] = []any{map[string]any{"client_id": "https://app.example.test/client", "auth": ClientAuthPrivateKeyJWT, "jwks_uri": "https://app.example.test/jwks.json"}}
 		}, "is a CIMD client"},
@@ -224,5 +227,13 @@ func TestEmailLinksArePlainASCII(t *testing.T) {
 	}
 	if key, ok := EmailKey("K\u212A@example.com"); ok || key != "" {
 		t.Errorf("EmailKey took a Kelvin sign: %q", key)
+	}
+}
+
+func TestSingleUseMayBeSaidButNotTurnedOff(t *testing.T) {
+	document := idjagDocument(t)
+	document["verifier"] = map[string]any{"issuer": "https://ssh.example.com", "resources": []string{testIDJAGResource}, "single_use": true}
+	if people, _, warnings := idjagWarning(idjagEnv(t, document, nil)); people == nil || warnings != "" {
+		t.Errorf("single_use true: %+v %q", people, warnings)
 	}
 }

@@ -35,6 +35,10 @@ const (
 	guideClientsStepCA      = "The provisioner for people via clients in step-ca"
 )
 
+// longestClientCertificate is the most a person via a client's certificate may be valid for: the recipes' 5m (at
+// most WAG_TOKEN_LIFETIME), with the issuers' backdating.
+const longestClientCertificate = 6 * time.Minute
+
 // guidePeoplePrincipals are the person policy's principals in the test (VAULT_SSH_PRINCIPALS, STEP_CA_PRINCIPALS).
 var guidePeoplePrincipals = []string{"ops", "deploy"}
 
@@ -127,7 +131,7 @@ func checkClientCertificate(t *testing.T, w *clientWorld, token string) {
 	certificate := parsed.(*ssh.Certificate)
 	validity := time.Duration(certificate.ValidBefore-certificate.ValidAfter) * time.Second
 	if !samePrincipals(certificate.ValidPrincipals, guidePeoplePrincipals) || certificate.KeyId != "ada client="+testBasic ||
-		certificate.CertType != ssh.UserCert || validity <= 0 || validity > longestAgentCertificate {
+		certificate.CertType != ssh.UserCert || validity <= 0 || validity > longestClientCertificate {
 		t.Errorf("principals %v, key ID %q, type %d, valid for %s", certificate.ValidPrincipals, certificate.KeyId, certificate.CertType, validity)
 	}
 }

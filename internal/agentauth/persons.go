@@ -79,7 +79,7 @@ type persons struct {
 	resources []string
 	// unknown is what an unknown client's secret is checked against: as costly as the costliest configured hash.
 	unknown *secrethash.Hashed
-	// checks bounds the secret checks running at once (each takes up to 64 MiB): one per CPU.
+	// checks bounds the secret checks running at once (each takes up to 64 MiB): secretChecks.
 	checks chan struct{}
 }
 
@@ -99,7 +99,7 @@ func newPersons(cfg *config.IDJAG, issuer, tokenEndpoint string, cache wag.Repla
 			hashes = append(hashes, p.secrets[client.ClientID])
 		}
 	}
-	p.unknown, p.checks = secrethash.Placeholder(hashes...), make(chan struct{}, runtime.NumCPU())
+	p.unknown, p.checks = secrethash.Placeholder(hashes...), make(chan struct{}, secretChecks())
 	settings := cimd.DefaultSettings(issuer)
 	settings.TokenEndpoint, settings.AuthMethods = tokenEndpoint, []string{cimd.AuthPrivateKeyJWT}
 	if p.static, err = cimd.NewAuthenticator(&settings, cache, cimd.AuthOptions{Now: now}); err != nil {
@@ -221,18 +221,29 @@ func (p *persons) resourceFor(result *idjag.Result, asked string) (string, error
 // linked is the relay's person the grant's user is, and the link that says so; by email only where the link says
 // by_email (the configuration allowed it only for a registration that trusts email) and the email is verified.
 func (p *persons) linked(result *idjag.Result) (string, config.IDJAGLink, bool) {
-	for _, link := range p.links {
-		if link.Registration != result.Registration || link.Tenant != result.User.Tenant {
-			continue
-		}
-		if !link.ByEmail && link.Subject == result.User.Subject {
-			return link.User, link, true
-		}
-		if email, ok := config.EmailKey(result.Email); link.ByEmail && result.EmailVerified && ok && email != "" && email == link.Email {
-			return link.User, link, true
+	email := ""
+	if key, ok := config.EmailKey(result.Email); ok && result.EmailVerified {
+		email = key
+	}
+	link, ok := p.linkFor(result.Registration, result.User.Tenant, result.User.Subject, email)
+	return link.User, link, ok
+}
+
+// linkFor is the link that makes a provider's user (registration, tenant, sub, and the verified email in EmailKey's
+// form, or empty) one of the relay's people. A sub link always wins over an email link, whatever their order in the
+// file; among links of one kind, the first.
+func (p *persons) linkFor(registration, tenant, sub, email string) (config.IDJAGLink, bool) {
+	for _, byEmail := range []bool{false, true} {
+		for _, link := range p.links {
+			if link.Registration != registration || link.Tenant != tenant || link.ByEmail != byEmail {
+				continue
+			}
+			if (!byEmail && link.Subject == sub) || (byEmail && email != "" && link.Email == email) {
+				return link, true
+			}
 		}
 	}
-	return "", config.IDJAGLink{}, false
+	return config.IDJAGLink{}, false
 }
 
 // issuePerson signs the access token for user via the result's client, for resource, no longer than the grant had
@@ -474,15 +485,8 @@ func (p *persons) clientKnown(id string) bool {
 // stillLinked: a link of the configuration still makes the token's identity-provider user this person.
 func (p *persons) stillLinked(claims accessClaims) bool {
 	about := claims.IDJAG
-	for _, link := range p.links {
-		same := link.Registration == about[keyRegistration] && link.Tenant == about[keyTenant] && link.User == claims.Subject
-		bySub := !link.ByEmail && link.Subject == about[claimSub]
-		byEmail := link.ByEmail && link.Email == about["email"]
-		if same && (bySub || byEmail) {
-			return true
-		}
-	}
-	return false
+	link, ok := p.linkFor(about[keyRegistration], about[keyTenant], about[claimSub], about["email"])
+	return ok && link.User == claims.Subject
 }
 
 // PersonLoginToken is a login token of the relay's for a person via a client at a certificate issuer (the
@@ -520,3 +524,13 @@ func emailKeyed(links []config.IDJAGLink) []config.IDJAGLink {
 
 // errGrantSpent: the grant was good but has no time left for an access token (it expired within the clock skew).
 var errGrantSpent = errors.New("the grant has no time left")
+
+// maxSecretChecks bounds the client secret checks running at once, whatever the machine: each may take up to 64 MiB
+// (secrethash's cap), so at most 256 MiB.
+const maxSecretChecks = 4
+
+// secretChecks is how many client secret checks run at once: GOMAXPROCS (which follows a container's CPU quota),
+// at most maxSecretChecks, at least one.
+func secretChecks() int {
+	return max(1, min(runtime.GOMAXPROCS(0), maxSecretChecks))
+}
