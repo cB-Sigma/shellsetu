@@ -528,3 +528,28 @@ func loggedWithRelayAgents(t *testing.T) string {
 	w.signedFor(t, w.tokenFor(t, "agent-1"))
 	return w.logs.String()
 }
+
+func TestTheAgentAPITakesTokensOnlyForResourcesThatFrontTheRelay(t *testing.T) {
+	// The registration lists testResource, but WAG_RELAY_RESOURCES does not: a token for it belongs to that resource,
+	// not to the relay's agent API.
+	notFronting := func(t *testing.T, issuer *devauth.WAGIssuer) *config.WAG {
+		settings := agentSettings(t, issuer)
+		settings.RelayResources = nil
+		return settings
+	}
+	w := newAgentWorld(t, notFronting, nil, "")
+	token := w.tokenFor(t, "agent-1")
+	for path, body := range map[string]any{"/api/v1/targets": nil, certificatesPath: agentKeyBody(t)} {
+		method := http.MethodGet
+		if body != nil {
+			method = http.MethodPost
+		}
+		if status, _ := w.call(t, method, path, token, body); status != http.StatusUnauthorized {
+			t.Errorf("%s with a token for a resource that does not front the relay: %d", path, status)
+		}
+	}
+	fronting := newAgentWorld(t, agentSettings, nil, "")
+	if status, _ := fronting.call(t, http.MethodGet, "/api/v1/targets", fronting.tokenFor(t, "agent-1"), nil); status != http.StatusOK {
+		t.Errorf("a token for the relay's own resource: %d", status)
+	}
+}

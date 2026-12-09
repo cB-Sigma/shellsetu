@@ -201,13 +201,52 @@ func (s *Service) admitted(next http.Handler) http.Handler {
 			http.Error(w, "too many sessions at once ("+refusal+"); close one or try again later", http.StatusTooManyRequests)
 			return
 		}
-		next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), admittedKey{}, session)))
-		// A request that made no session (malformed, refused) gives its place back at once.
-		if mcpSession, _ := session.state(); mcpSession == nil {
-			s.release(session)
-		}
+		// A request that makes no session (malformed, refused) gives its place back before it is answered, so that the
+		// client's next request finds it free.
+		answer := &releasing{ResponseWriter: w, release: func() { s.releaseUnlessAttached(session) }}
+		next.ServeHTTP(answer, req.WithContext(context.WithValue(req.Context(), admittedKey{}, session)))
+		answer.once.Do(answer.release)
 	})
 }
+
+// releaseUnlessAttached gives session's place back, and counts it ended, when no initialised MCP session was made
+// for it: a malformed or refused request, or one such as server/discover, which go-sdk clients send before
+// initialize and after which the SDK closes the session it made.
+func (s *Service) releaseUnlessAttached(session *agentSession) {
+	if mcpSession, _ := session.state(); mcpSession == nil || mcpSession.InitializeParams() == nil {
+		session.end()
+		s.release(session)
+	}
+}
+
+// releasing calls release once, before the answer's header is written (an initialize that made a session has
+// attached it by then).
+type releasing struct {
+	http.ResponseWriter
+	once    sync.Once
+	release func()
+}
+
+func (r *releasing) WriteHeader(status int) {
+	r.once.Do(r.release)
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *releasing) Write(p []byte) (int, error) {
+	r.once.Do(r.release)
+	return r.ResponseWriter.Write(p)
+}
+
+// Flush passes a flush on (the answers that stream need it).
+func (r *releasing) Flush() {
+	r.once.Do(r.release)
+	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// Unwrap is the writer underneath, for http.ResponseController.
+func (r *releasing) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // release drops a session's place.
 func (s *Service) release(session *agentSession) {
@@ -240,7 +279,7 @@ func (s *Service) admit(info *auth.TokenInfo) (*agentSession, string) {
 	case mine >= s.settings.MaxSessionsPerAgent:
 		return nil, refusedAgent
 	}
-	session := &agentSession{service: s, agent: info.UserID, created: now, slots: make(chan struct{}, s.settings.MaxCallsPerSession)}
+	session := &agentSession{service: s, agent: info.UserID, created: now, slots: make(chan struct{}, s.settings.MaxConcurrentCalls)}
 	s.sessions[session] = true
 	return session, ""
 }
@@ -248,13 +287,28 @@ func (s *Service) admit(info *auth.TokenInfo) (*agentSession, string) {
 // prune drops the places of sessions that ended, or never began, and closes those older than SessionTimeout (their
 // places are dropped when they end). s.mu is held.
 func (s *Service) prune(now time.Time) {
+	active := map[string]bool{}
 	for session := range s.sessions {
 		mcpSession, ended := session.state()
 		switch {
 		case ended || (mcpSession == nil && now.Sub(session.created) > pendingGrace):
 			delete(s.sessions, session)
+			continue
 		case mcpSession != nil && now.Sub(session.created) > s.settings.SessionTimeout:
 			go func() { _ = mcpSession.Close() }()
+		}
+		active[session.agent] = true
+	}
+	s.forgetHosts(active)
+}
+
+// forgetHosts drops the known hosts of agents with no session now: they start again from --known-hosts.
+func (s *Service) forgetHosts(active map[string]bool) {
+	s.hostsMu.Lock()
+	defer s.hostsMu.Unlock()
+	for agent := range s.knownHosts {
+		if !active[agent] {
+			delete(s.knownHosts, agent)
 		}
 	}
 }
@@ -289,13 +343,20 @@ type agentSession struct {
 	// agent is the token's subject, wag:<name>; the SDK lets only a token with the same subject use the session.
 	agent   string
 	created time.Time
-	// slots bound the tool calls running at once in the session (MaxCallsPerSession).
+	// slots bound the tool calls running at once in the session (MaxConcurrentCalls).
 	slots chan struct{}
 
 	mu      sync.Mutex
 	token   string
 	session *mcp.ServerSession
 	ended   bool
+}
+
+// end counts the session ended.
+func (a *agentSession) end() {
+	a.mu.Lock()
+	a.ended = true
+	a.mu.Unlock()
 }
 
 // state is the session's MCP session (nil before its first request) and whether it ended.
@@ -315,9 +376,7 @@ func (a *agentSession) attach(session *mcp.ServerSession) {
 	a.session = session
 	go func() {
 		_ = session.Wait()
-		a.mu.Lock()
-		a.ended = true
-		a.mu.Unlock()
+		a.end()
 		a.service.Prune()
 	}()
 }
@@ -380,8 +439,7 @@ func (a *agentSession) tool(ctx context.Context, method string, call *mcp.CallTo
 	outcome := outcomeRefused
 	select {
 	case a.slots <- struct{}{}:
-		result, err = next(ctx, method, call)
-		<-a.slots
+		result, err = a.inSlot(ctx, method, call, next)
 		outcome = outcomeOf(result, err)
 	default:
 		err = fmt.Errorf("too many tool calls at once in this session (at most %d); wait for one to end", cap(a.slots))
@@ -389,6 +447,12 @@ func (a *agentSession) tool(ctx context.Context, method string, call *mcp.CallTo
 	a.service.options.Logger.Info(logToolCall, "agent", a.agent, "tool", toolName(call.Params.Name), "target", targetOf(call.Params.Arguments),
 		"outcome", outcome, "duration_ms", a.service.options.Now().Sub(started).Milliseconds())
 	return result, err
+}
+
+// inSlot runs the call in the slot taken for it, and gives the slot back however the call ends.
+func (a *agentSession) inSlot(ctx context.Context, method string, call *mcp.CallToolRequest, next mcp.MethodHandler) (mcp.Result, error) {
+	defer func() { <-a.slots }()
+	return next(ctx, method, call)
 }
 
 // outcomeRefused is the outcome of a call over the session's limit.

@@ -45,6 +45,10 @@ type WAG struct {
 	SigningKey RelaySigningKey
 	// Agents map grants to the relay's agents (WAG_CONFIG's "agents"): a grant that matches none gets no token.
 	Agents []WAGAgent
+	// RelayResources are the resources whose access tokens the relay's own agent API takes (WAG_RELAY_RESOURCES):
+	// those of services that front the relay (the remote MCP service). A token for any other resource is refused
+	// there. Empty: the agent API takes none.
+	RelayResources []string
 	// Certificates is how agents' certificates are signed by Vault, OpenBao or step-ca (WAG_ISSUER_AUDIENCE,
 	// WAG_VAULT_*); nil with the relay's own CA or without certificates.
 	Certificates *WAGCertificates
@@ -107,7 +111,7 @@ const (
 
 // wagKeys are the settings that mean nothing without WAG_ACCESS=on.
 var wagKeys = []string{keyWAGConfig, keyWAGReplayRedis, keyWAGTokenLifetime, keyWAGTokenRequests, keyRelaySigningKey,
-	keyWAGIssuerAudience, keyWAGVaultMount, keyWAGVaultRole, keyWAGVaultSignPath}
+	keyWAGIssuerAudience, keyWAGVaultMount, keyWAGVaultRole, keyWAGVaultSignPath, keyWAGRelayResources}
 
 // wag reads the WAG_* settings for cfg, whose sign-in and PUBLIC_HOST are read already.
 func (l *loader) wag(cfg Config) *WAG {
@@ -132,6 +136,7 @@ func (l *loader) wag(cfg Config) *WAG {
 	if problem := issuerAudienceProblem(w, cfg); problem != "" {
 		problems.add("%s", problem)
 	}
+	w.RelayResources = l.relayResources(w.Registrations, problems)
 	if len(problems.found) > 0 {
 		for _, problem := range problems.found {
 			l.warn(problem + wagOff)

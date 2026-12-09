@@ -45,8 +45,8 @@ type Settings struct {
 	BehindTLS       bool
 	// MaxSessions and MaxSessionsPerAgent bound the MCP sessions at once, in all and for one agent.
 	MaxSessions, MaxSessionsPerAgent int
-	// MaxCallsPerSession bounds the tool calls running at once in one session; more are refused.
-	MaxCallsPerSession int
+	// MaxConcurrentCalls bounds the tool calls in flight at once in one session; more are refused.
+	MaxConcurrentCalls int
 	// MaxBody bounds a request's body.
 	MaxBody int64
 	// IdleTimeout closes a session without requests for that long; SessionTimeout closes any session that old.
@@ -63,7 +63,7 @@ type Settings struct {
 const (
 	DefaultMaxSessions         = 64
 	DefaultMaxSessionsPerAgent = 4
-	DefaultMaxCallsPerSession  = 4
+	DefaultMaxConcurrentCalls  = 4
 	// DefaultMaxBody holds write_file's largest content (1 MiB) written as JSON, where each byte may take six.
 	DefaultMaxBody        = 8 << 20
 	DefaultIdleTimeout    = 10 * time.Minute
@@ -80,8 +80,8 @@ func (s Settings) WithDefaults() Settings {
 	if s.MaxSessionsPerAgent == 0 {
 		s.MaxSessionsPerAgent = DefaultMaxSessionsPerAgent
 	}
-	if s.MaxCallsPerSession == 0 {
-		s.MaxCallsPerSession = DefaultMaxCallsPerSession
+	if s.MaxConcurrentCalls == 0 {
+		s.MaxConcurrentCalls = DefaultMaxConcurrentCalls
 	}
 	if s.MaxBody == 0 {
 		s.MaxBody = DefaultMaxBody
@@ -119,7 +119,7 @@ func (s Settings) Check() error {
 	if err := s.checkListen(); err != nil {
 		return err
 	}
-	if s.MaxSessions < 1 || s.MaxSessionsPerAgent < 1 || s.MaxSessionsPerAgent > s.MaxSessions || s.MaxCallsPerSession < 1 || s.MaxBody < 1<<10 {
+	if s.MaxSessions < 1 || s.MaxSessionsPerAgent < 1 || s.MaxSessionsPerAgent > s.MaxSessions || s.MaxConcurrentCalls < 1 || s.MaxBody < 1<<10 {
 		return errors.New("the limits must be positive, --max-sessions-per-agent at most --max-sessions, and --max-body at least 1024")
 	}
 	if s.IdleTimeout < time.Second || s.SessionTimeout < s.IdleTimeout {

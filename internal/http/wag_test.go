@@ -77,7 +77,7 @@ func wagSettings(t *testing.T, issuer *devauth.WAGIssuer, signingKey config.Rela
 		signingKey = config.RelaySigningKey{Source: config.KeySourceFile, Private: config.NewSigningKey(key)}
 	}
 	return &config.WAG{Issuer: testRelayIssuer, TokenEndpoint: testRelayIssuer + config.WAGTokenPath, TokenLifetime: 5 * time.Minute, TokenRequestsPerMinute: testTokensPerMinute,
-		Registrations: []json.RawMessage{registration}, RegistrationNames: []string{"agents"}, SigningKey: signingKey,
+		Registrations: []json.RawMessage{registration}, RegistrationNames: []string{"agents"}, SigningKey: signingKey, RelayResources: []string{testResource},
 		Agents: []config.WAGAgent{{Name: "deploy", Registration: "agents", AgentID: "agent-1", Principal: "agent-deploy", Targets: []string{"web-*"}}}}
 }
 

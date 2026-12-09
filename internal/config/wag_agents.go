@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -39,6 +40,7 @@ const (
 	keyWAGVaultMount     = "WAG_VAULT_JWT_MOUNT"
 	keyWAGVaultRole      = "WAG_VAULT_JWT_ROLE"
 	keyWAGVaultSignPath  = "WAG_VAULT_SSH_SIGN_PATH"
+	keyWAGRelayResources = "WAG_RELAY_RESOURCES"
 	// wagAgentsMember is WAG_CONFIG's optional second member.
 	wagAgentsMember = "agents"
 )
@@ -324,4 +326,35 @@ func RegistrationResources(registrations []json.RawMessage) map[string][]string 
 		resources[registration.ID] = append(resources[registration.ID], registration.Policy.Resources...)
 	}
 	return resources
+}
+
+// relayResources reads WAG_RELAY_RESOURCES: canonical https URLs, separated by commas, each a resource a registration
+// lists. Unset: none.
+func (l *loader) relayResources(registrations []json.RawMessage, problems *problemList) []string {
+	value := l.text(keyWAGRelayResources)
+	if value == "" {
+		return nil
+	}
+	listed := ListedResources(registrations)
+	var resources []string
+	for _, resource := range strings.Split(value, ",") {
+		resource = strings.TrimSpace(resource)
+		switch {
+		case !canonicalHTTPS(resource):
+			problems.add("%s has %q, which is not a canonical https URL (no query, fragment or trailing slash)", keyWAGRelayResources, resource)
+		case !slices.Contains(listed, resource):
+			problems.add("%s has %q, which no registration in %s lists among its resources", keyWAGRelayResources, resource, keyWAGConfig)
+		default:
+			resources = append(resources, resource)
+		}
+	}
+	return resources
+}
+
+// canonicalHTTPS: an https URL written as RFC 8707 and MCP write a resource: a lowercase host, no user, query,
+// fragment or trailing slash.
+func canonicalHTTPS(resource string) bool {
+	parsed, err := url.Parse(resource)
+	return err == nil && parsed.String() == resource && parsed.Scheme == "https" && parsed.Host != "" && parsed.Host == strings.ToLower(parsed.Host) &&
+		parsed.User == nil && parsed.RawQuery == "" && !parsed.ForceQuery && parsed.Fragment == "" && !strings.HasSuffix(parsed.Path, "/")
 }

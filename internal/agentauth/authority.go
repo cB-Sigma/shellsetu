@@ -67,12 +67,14 @@ type Authority struct {
 	agents    []config.WAGAgent
 	// resources are the resources each registration lists, by its id: an access token's only audiences.
 	resources map[string][]string
-	lifetime  time.Duration
-	validator *wag.Validator
-	signer    signer
-	service   *serviceSigner
-	logger    *slog.Logger
-	now       func() time.Time
+	// relayResources are the audiences the relay's own agent API takes (WAG_RELAY_RESOURCES).
+	relayResources []string
+	lifetime       time.Duration
+	validator      *wag.Validator
+	signer         signer
+	service        *serviceSigner
+	logger         *slog.Logger
+	now            func() time.Time
 }
 
 // Options are what New needs besides the configuration.
@@ -103,7 +105,8 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 		return nil, fmt.Errorf("WAG_CONFIG: %w", err)
 	}
 	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator,
-		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: config.RegistrationResources(cfg.Registrations)}
+		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: config.RegistrationResources(cfg.Registrations),
+		relayResources: cfg.RelayResources}
 	if err := a.useKey(cfg.SigningKey, opt); err != nil {
 		return nil, err
 	}

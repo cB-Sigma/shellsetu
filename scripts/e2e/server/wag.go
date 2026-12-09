@@ -106,6 +106,8 @@ func wagSettings(origin, resource string, platform *devauth.WAGIssuer) *config.W
 		Issuer: origin, TokenEndpoint: origin + config.WAGTokenPath, TokenLifetime: 5 * time.Minute, TokenRequestsPerMinute: 600,
 		Registrations: []json.RawMessage{registration}, RegistrationNames: []string{wagRegistration},
 		SigningKey: config.RelaySigningKey{Source: config.KeySourceFile, Private: config.NewSigningKey(key)},
+		// The MCP service fronts the relay: its tokens are taken at the agent API; the other resource's are not.
+		RelayResources: []string{resource},
 		Agents: []config.WAGAgent{{Name: "deploy", Registration: wagRegistration, AgentID: wagAgentID, Workspace: "wrkspc_1", Principal: wagPrincipal,
 			Targets: []string{wagTarget}}},
 	}
