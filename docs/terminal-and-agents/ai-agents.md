@@ -7,6 +7,9 @@ person's own guardrails on their machine, and your policy on the relay.
 
 **Agent access is off on the relay until you turn it on.**
 
+Agents that run on a platform rather than on a person's machine (Claude Managed Agents, Claude Tag) reach your
+servers with an identity of their own instead: see [AI agents with WAG](wag.md).
+
 ## What it gives you
 
 - Four MCP tools: `list_servers`, `run_command`, `read_file`, `write_file`.

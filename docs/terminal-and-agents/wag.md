@@ -1,0 +1,56 @@
+# AI agents with WAG (Claude)
+
+WAG is live in Claude today (public beta in Claude Tag, private beta in Claude Managed Agents) and is described in an
+individual Internet-Draft at the IETF. With it, an AI agent on a platform reaches your servers **as an identity of its
+own**: no key, password or token to store, and nobody's account. ShellSetu plugs it into what you already run:
+
+- **your relay** is the authorization server: it trusts the platforms you register, maps each of their agents to an
+  agent of yours, and holds it to your agent policy;
+- **your CA** (Vault, OpenBao, step-ca, or the relay's own) signs the agent's certificate, for one account of its own;
+- **your servers** trust that CA as they already do for people;
+- **your logs and SIEM** see every token, certificate and tool call, by agent.
+
+```mermaid
+flowchart LR
+  platform["Claude Managed Agents<br/>or Claude Tag"] -- "grant" --> relay["Your relay<br/>(authorization server)"]
+  relay -- "access token" --> platform
+  platform -- "MCP + token" --> mcp["shellsetu mcp serve --http"]
+  mcp -- "same token" --> relay
+  relay -- "agent's principal" --> ca["Your CA"]
+  mcp -- "SSH through the relay" --> sshd["Your servers"]
+```
+
+## What it gives you
+
+- **No secret to store or rotate.** The platform signs a short grant for each agent; the relay answers with a token
+  of its own that lives minutes, for one service.
+- **An identity per agent.** Each agent is `wag:<name>` in logs, events, limits and the certificate's key ID, and logs
+  in as one account of its own (for example `agent-deploy`), never a person's.
+- **Your policy, twice.** `AGENT_TARGETS` bounds every agent; each agent's mapping narrows it to its own servers.
+- **The relay still carries only SSH.** The MCP service is a service of its own, from the same `shellsetu` binary.
+
+## Set it up
+
+1. **The relay**: agent access, `WAG_ACCESS=on`, a signing key, and `WAG_CONFIG` with the platform you trust and your
+   agents. See [Turn WAG on at the relay](../GUIDE.md#turn-wag-on-at-the-relay).
+2. **Your CA**: nothing for the relay's own CA; a role (Vault, OpenBao) or a provisioner (step-ca) of the agents' own,
+   with recipes tested against the real software. See [Agents' certificates](../GUIDE.md#agents-certificates).
+3. **The MCP service**: `shellsetu mcp serve --http` on a host of its own, with TLS. See
+   [The remote MCP service](../GUIDE.md#the-remote-mcp-service).
+4. **The platform**: [Claude Managed Agents](../GUIDE.md#claude-managed-agents) (a `wag` credential in a vault) or
+   [Claude Tag](../GUIDE.md#claude-tag) (an authorization server connection).
+
+[A worked example](../GUIDE.md#a-worked-example) goes from nothing to an agent running a command, and is checked by
+the test suite; [Troubleshooting WAG](../GUIDE.md#troubleshooting-wag) lists every refusal and log line.
+
+## How it differs from the other agents
+
+| | `shellsetu mcp` with a person's sign-in | The agent app (`OIDC_AGENT_CLIENT_ID`) | WAG |
+| --- | --- | --- | --- |
+| Who it is | the person | the person's agent | the platform's agent, mapped to one of yours |
+| Where it runs | the person's machine | the person's machine | the platform (Claude) |
+| Credential | the person's sign-in | the agent app's sign-in | a grant signed by the platform, exchanged at the relay |
+| Certificate | none: it logs in with a key the person gives it | none: a key the person gives it | one principal of the agent's own, signed by your CA |
+
+See [Security model](../how-it-works/security-model.md#ai-agents-with-wag) for what is trusted, what is never
+forwarded, and the limits.

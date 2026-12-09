@@ -1435,89 +1435,166 @@ is unchanged.
 ### AI agents with WAG
 
 WAG is live in Claude today (public beta in Claude Tag, private beta in Claude Managed Agents) and is described in an
-individual Internet-Draft at the IETF (draft-carleton-workload-authz-grant). An agent's platform signs a short-lived
-Workload Authorization Grant (an ES256 JWT of type `oauth-wag+jwt`) that names the agent; the agent presents it to an
-authorization server, which checks it and answers with an access token of its own.
+individual Internet-Draft at the IETF (draft-carleton-workload-authz-grant). It lets an AI agent on a platform reach
+your servers as an identity of its own: no key, password or token to store anywhere, no person's account. ShellSetu
+plugs it into what you already run: your relay is the authorization server, your certificate authority (Vault,
+OpenBao, step-ca or the relay's own CA) signs the agent's certificate, and your servers trust that CA as they already
+do for people.
 
-With `WAG_ACCESS=on` (which needs `AGENT_ACCESS=on`: such agents are held to the [agent policy](#agents)) the relay is
-that authorization server:
+#### How it fits together
 
-- `POST /api/v1/oauth/token` takes an RFC 7523 JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
-  `assertion`, `resource`, optional `scope`) in the body, with no client authentication. The grant is checked by
-  [oauth-wag](https://github.com/cB-Sigma/oauth-wag) against the registrations in `WAG_CONFIG`: signature, `typ`,
-  audience (`https://PUBLIC_HOST` or the token endpoint), lifetime, tenant pin, policy and single use. The answer is an
-  ES256 access token of the relay's (`RELAY_SIGNING_KEY`) for that resource only, valid for `WAG_TOKEN_LIFETIME`, with
-  no refresh token.
-- `/.well-known/oauth-authorization-server` advertises the JWT bearer grant with the WAG grant profile, and
-  `/.well-known/jwks.json` holds the key the access tokens verify with.
-- Token requests are limited per client network (an IPv6 /64, an IPv4 address) to `WAG_TOKEN_REQUESTS_PER_MINUTE`
-  (120 by default). An agent asks once per resource and keeps its token for its lifetime, but a platform that runs
-  many agents behind few addresses (Claude's agents reach the relay from Anthropic's) may need it raised. The limit
-  is kept by each relay process for each network, over a sliding minute: across a minute's boundary a network can get
-  up to about twice the limit, each replica counts on its own, and there is no limit across networks (one would let a
-  flood from many addresses lock every agent out). Put a front door that limits by volume (a load balancer or WAF) in
-  front of the token endpoint if it is reachable from the whole internet.
-
-Every registration names its issuer and keys, pins the tenant when the issuer is shared, and has a policy that names
-agents (never the issuer alone) and lists the `resources` they may ask for. Every agent the relay serves is mapped to
-an agent of its own in `agents`: a grant that matches no entry, or several, gets no token (`agent_not_mapped`, for the
-administrator to fix). For example:
-
-```json
-{
-  "registrations": [
-    {
-      "id": "managed-agents",
-      "issuer": "https://identity.anthropic.com/issuers/iss_EXAMPLE",
-      "discovery": "openid",
-      "policy": {
-        "claims": { "workspace": ["wrkspc_EXAMPLE"] },
-        "resources": ["https://ssh.example.com/mcp"]
-      }
-    }
-  ],
-  "agents": [
-    {
-      "name": "deploy",
-      "registration": "managed-agents",
-      "agent_id": "agent_EXAMPLE",
-      "workspace": "wrkspc_EXAMPLE",
-      "principal": "agent-deploy",
-      "targets": ["web-*"]
-    }
-  ]
-}
+```mermaid
+flowchart LR
+  platform["Agent platform<br/>(Claude Managed Agents, Claude Tag)"] -- "1. grant (signed JWT)<br/>POST /api/v1/oauth/token" --> relay["Relay<br/>authorization server"]
+  relay -- "2. access token<br/>(minutes, one resource)" --> platform
+  platform -- "3. MCP + Bearer token" --> mcp["shellsetu mcp serve --http<br/>(a service of its own)"]
+  mcp -- "4. same token: servers,<br/>certificate, ticket" --> relay
+  relay -- "5. sign the agent's principal" --> ca["Your CA"]
+  mcp -- "6. SSH over the relay's WebSocket" --> sshd["sshd"]
 ```
 
-An agent entry matches on `agent_id`, `subject` (the grant's `sub`) or both, never on the registration alone, and
-optionally on `workspace` and `tenant` (which must be the registration's pinned tenant). Its `name` (lowercase letters,
-digits and hyphens) is how the relay knows it: its access tokens' subject is `wag:<name>`, and logs, events and the
-agent limits name it so, never a person. Its `principal` is the one SSH account its certificates carry: never an
-address, a system or administrative account, or anything a person's certificate can carry under the person policy
-(a fixed principal of `LOCAL_CA_PRINCIPALS`, `VAULT_SSH_PRINCIPALS` or `STEP_CA_PRINCIPALS`; with
-`LOCAL_CA_USER_PRINCIPAL=true`, any name not in `LOCAL_CA_USER_DENY`, since a person's sign-in name could become it).
-Its `targets` are the listed servers it may reach, each one `AGENT_TARGETS` allows. Two entries that one grant could
-both match are refused, as is anything else that cannot be used: WAG then stays off.
+1. **The grant.** When an agent calls the MCP service, its platform signs a Workload Authorization Grant: a JWT of
+   type `oauth-wag+jwt`, valid for seconds, that names the platform's customer (the issuer and `tenant`) and the agent
+   (`sub`, `agent_id`, `workspace`). The platform presents it at the relay's token endpoint (RFC 7523, no client
+   secret), for the MCP service's resource.
+2. **The access token.** The relay checks the grant against `WAG_CONFIG`: the issuer and its keys, the tenant, the
+   policy, single use, and that it maps to exactly one agent of yours. It answers with an access token of its own,
+   signed with `RELAY_SIGNING_KEY`, for that resource only, valid for `WAG_TOKEN_LIFETIME`.
+3. **The MCP service** checks the access token on every request and offers the agent four tools (`list_servers`,
+   `run_command`, `read_file`, `write_file`).
+4. **The relay's agent API** is where the service presents the same token: the relay checks it again, with the
+   agent's mapping, and lists only the agent's servers, issues tickets for them, and has its certificate signed.
+5. **The certificate** carries one principal (SSH account), the agent's own, and the agent's name `wag:<name>` as
+   its key ID. With Vault, OpenBao or step-ca the relay logs in with a one-minute token of its own; the grant and the
+   access token never reach your CA.
+6. **SSH** runs from the MCP service over the relay's WebSocket, end to end encrypted, as for a person.
 
-With its access token as the bearer token, an agent of the relay's uses the API as the command-line client does, and
-only for what an agent may do:
+Who is trusted for what:
+
+| Party | Trusted for | Never trusted for |
+| --- | --- | --- |
+| The agent's platform (a registration in `WAG_CONFIG`) | saying which of its customer's agents is calling | anything beyond the agents and resources its registration's policy lists |
+| The relay | issuing and checking access tokens; the agent policy; asking your CA | seeing SSH content |
+| The MCP service | carrying out the agent's tool calls with the agent's token | deciding what the agent may reach (the relay decides) |
+| Your CA | signing the agent's one principal | anything a person's certificate can carry (kept apart by role or provisioner) |
+
+How it differs from what is already there:
+
+- **People** sign in with your identity provider and get a certificate for their own principals; the access service
+  and the mesh decide what they reach.
+- **The agent app** (`OIDC_AGENT_CLIENT_ID`, [Agents](#agents)) is an agent a person starts with `shellsetu login
+  --agent`: it is that person's agent and signs in through your identity provider.
+- **A WAG agent** is nobody's: it is the platform's agent, known by the name you map it to (`wag:<name>`), held to
+  the same agent policy (`AGENT_*`) and, besides, to its mapping's servers and principal. Person-only features (AI
+  suggestions, the keychain, personal connections) refuse it, and so does an access service, which states nothing
+  about such agents in this version.
+
+#### Turn WAG on at the relay
+
+WAG needs sign-in (the relay must tell agents from people), `PUBLIC_HOST` (the issuer is `https://PUBLIC_HOST`),
+agent access, a signing key and `WAG_CONFIG`. Anything that cannot be used leaves WAG off with a startup warning
+ending `WAG access is off until it is fixed`; nothing ever widens.
+
+```sh
+AGENT_ACCESS=on
+AGENT_TARGETS=web-*                       # the most any agent may reach; each mapping narrows it
+WAG_ACCESS=on
+WAG_CONFIG=/etc/shellsetu/wag.json        # the platforms you trust and your agents
+WAG_RELAY_RESOURCES=https://mcp.example.com/mcp   # the MCP service, which fronts the relay
+RELAY_SIGNING_KEY=file:/etc/shellsetu/relay-signing.pem
+# optional (defaults shown):
+WAG_TOKEN_LIFETIME=5m                     # 5m to 15m
+WAG_TOKEN_REQUESTS_PER_MINUTE=120         # per client network
+RELAY_REPLICAS=1                          # above 1, WAG_REPLAY_REDIS_URL is required
+WAG_REPLAY_REDIS_URL=                     # redis:// or rediss://; unset: this relay's memory
+```
+
+- **`AGENT_ACCESS` and `AGENT_TARGETS`** ([Agents](#agents)) bound every agent, a WAG agent included: its sessions,
+  tickets and certificates are counted and limited per agent, and an agent's mapping may list only servers
+  `AGENT_TARGETS` allows.
+- **`RELAY_SIGNING_KEY`** signs the access tokens (and the login tokens for your CA): `file:/path` to a P-256 key only
+  its owner may read (`openssl ecparam -name prime256v1 -genkey -noout -out relay-signing.pem`), or a key that stays
+  in a key service: `awskms:<key ARN>`, `gcpkms:<key version>` or `azurekv:<key URL>`, read in the background
+  (tokens wait for it). Its public half is published at `/.well-known/jwks.json`.
+- **`WAG_RELAY_RESOURCES`** names the resources whose access tokens the relay's own agent API takes: the MCP
+  service's. A token the relay issued for any other resource its registrations list is refused there.
+- **Replay.** Each grant is accepted once. One relay remembers them in memory; several (`RELAY_REPLICAS`) need a
+  shared Redis (`WAG_REPLAY_REDIS_URL`), or WAG stays off.
+- **The token endpoint** is limited per client network (an IPv6 /64, an IPv4 address) to
+  `WAG_TOKEN_REQUESTS_PER_MINUTE`. A platform asks once per resource and keeps its token for its lifetime, but one
+  that runs many agents behind few addresses (Claude's agents reach the relay from Anthropic's) may need it raised.
+  The limit is kept by each relay process, over a sliding minute (up to about twice across a minute's boundary), and
+  there is none across networks; put a front door that limits by volume in front of the endpoint if it is open to
+  the whole internet.
+
+`WAG_CONFIG` is a JSON file with two lists. `registrations` are the platforms you trust, in
+[oauth-wag](https://github.com/cB-Sigma/oauth-wag)'s shared shape:
+
+- `id`; the `issuer` and exactly one key source: `jwks` (inline), `jwks_uri` or `discovery: "openid"` (the issuer's
+  `/.well-known/openid-configuration`); optional `algorithms` (ES256) and `max_lifetime` of a grant in seconds;
+- `tenant`: `{"claim": "tenant", "value": "<the customer's ID>"}`, which pins the customer when an issuer is shared;
+- `profile`: unset (WAG), or `claude_tag`, which sets Claude Tag's shared issuer, keys, lifetime and tenant claim
+  itself and needs only the tenant's value;
+- `policy`: which agents (`subjects`, `subject_prefix` or `claims` such as `workspace`; never the issuer alone,
+  except with the Claude Tag profile, whose tenant pin and subject check do that), the `resources` they may ask for
+  (required: the MCP service's), and optionally `scopes` and `default_scope`.
+
+`agents` maps each agent you serve to an agent of the relay's: a grant that matches no entry, or several, gets no token
+(`agent_not_mapped`). An entry has a `name` (lowercase letters, digits and hyphens; the agent is `wag:<name>` in logs,
+events and limits), its `registration`, what it matches (`agent_id`, `subject` or both, and optionally `workspace`
+and `tenant`, which must be its registration's pin), the one `principal` its certificates carry, and the `targets` it
+may reach (listed servers' IDs or patterns, each within `AGENT_TARGETS`). The principal is never an address, a
+system or administrative account, or one a person's certificate can carry under the relay's person policy (a fixed
+principal of `LOCAL_CA_PRINCIPALS`, `VAULT_SSH_PRINCIPALS` or `STEP_CA_PRINCIPALS`; with
+`LOCAL_CA_USER_PRINCIPAL=true`, any name not in `LOCAL_CA_USER_DENY`). Two entries one grant could both match are
+refused. [A worked example](#a-worked-example) has a complete file for both Claude platforms.
+
+The relay then serves:
+
+- `POST /api/v1/oauth/token`: the JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+  `assertion`, `resource`, optional `scope`), with no client authentication; the answer is `access_token`,
+  `token_type` `Bearer`, `expires_in` and no refresh token. Errors are OAuth's
+  ([Troubleshooting WAG](#troubleshooting-wag)).
+- `/.well-known/oauth-authorization-server`: RFC 8414 metadata that advertises the JWT bearer grant and the WAG grant
+  profile (`urn:ietf:params:oauth:grant-profile:wag`); `/.well-known/jwks.json`: the key; and
+  `/.well-known/openid-configuration` for your CA's login tokens.
+
+#### What the relay's agents may do
+
+With an access token for a resource in `WAG_RELAY_RESOURCES` as the bearer token, an agent of the relay's uses the API
+as the command-line client does, and only for what an agent may do:
 
 - `GET /api/v1/targets` lists the listed servers its mapping and `AGENT_TARGETS` both allow.
 - `POST /api/v1/relay/tickets` with `"clientKind": "agent"` opens a session to one of them under the agent policy
   (`AGENT_MAX_SESSION`, the session and ticket limits, kept per agent); never an `addr:` target. With an access service
   configured, the relay's agents are refused: it is asked about people only.
 - `POST /api/v1/certificates` with `"clientKind": "agent"` has its key signed for its own principal only, on the agents'
-  path. The relay never forwards the grant or the access token: with Vault, OpenBao or step-ca it logs in for the
-  agent with a token of its own, signed by `RELAY_SIGNING_KEY`, valid for a minute, for `WAG_ISSUER_AUDIENCE`, with
-  `sub` `wag:<name>`, `token_use` `issuer_login` and the claims `principal`, `registration`, `workspace`, `agent_id`
-  and `jti`. With the relay's
-  own CA (`CERT_ISSUER=local`) the CA signs the principal itself, with none of the person policy.
-- Everything that is a person's (the AI suggestions, a keychain, personal connections) refuses it.
+  path ([Agents' certificates](#agents-certificates)).
+- Everything that is a person's (the AI suggestions, a keychain, personal connections) refuses it. While WAG is on, a
+  person whose sign-in name starts with `wag:` (or reads as such) is refused everywhere (`user_name_reserved`).
 
 The access token is checked on every request: the relay's own key, type `at+jwt`, within its time, for a resource that
 fronts the relay (`WAG_RELAY_RESOURCES`) and that the token's registration lists, and an agent the configuration still
-maps the same way (its name, registration, `agent_id`, `subject`, `workspace` and `tenant`). Renaming or removing an agent in
-`WAG_CONFIG` ends its access at the next restart, whatever tokens it holds.
+maps the same way (its name, registration, `agent_id`, `subject`, `workspace` and `tenant`). Renaming or removing an
+agent in `WAG_CONFIG` ends its access at the next restart, whatever tokens it holds.
+
+#### Agents' certificates
+
+An agent's certificate carries one principal, its mapping's, and its name `wag:<name>` as the key ID; it is signed on
+a path of the agents' own, never the people's:
+
+- **The relay's own CA** (`CERT_ISSUER=local`, [The relay's own CA](#the-relays-own-ca-cert_issuerlocal)): the CA signs the agent's principal
+  itself, with none of the person policy. Nothing more to set.
+- **Vault or OpenBao**: the relay logs in on a JWT mount and role of the agents' own with a token of its own (signed
+  by `RELAY_SIGNING_KEY`, valid for a minute, for `WAG_ISSUER_AUDIENCE`, with `sub` `wag:<name>`, `token_use`
+  `issuer_login` and the claims `principal`, `registration`, `workspace`, `agent_id` and `jti`), and signs on an SSH
+  role of the agents' own: `WAG_ISSUER_AUDIENCE`, `WAG_VAULT_JWT_MOUNT`, `WAG_VAULT_JWT_ROLE` and
+  `WAG_VAULT_SSH_SIGN_PATH`, none of them the people's. The recipe below.
+- **step-ca**: the same login token, on an OIDC provisioner of the agents' own: `WAG_ISSUER_AUDIENCE`. The recipe
+  below.
+
+The two recipes are tested as written against the real Vault, OpenBao and step-ca (`make test-wag-issuers`, which
+runs these very blocks).
 
 #### The agents' role in Vault or OpenBao
 
@@ -1604,98 +1681,336 @@ role does not allow, and a CA of the agents' own.
 
 #### The remote MCP service
 
-Agents on a platform (Claude Managed Agents, Claude Tag) reach SSH through a remote MCP server: `shellsetu mcp serve
---http`, from the same `shellsetu` binary as the command-line client. It is a service of its own, never part of the
-relay, which stays a carrier of encrypted SSH. It offers the same four tools as `shellsetu mcp` (`list_servers`,
-`run_command`, `read_file`, `write_file`), with the same limits, over MCP's streamable HTTP, to the relay's own agents
-only:
+Agents on a platform reach SSH through a remote MCP server: `shellsetu mcp serve --http`, from the same `shellsetu`
+binary as the command-line client. It is a service of its own, never part of the relay, which stays a carrier of
+encrypted SSH. It offers the same four tools as `shellsetu mcp`, with the same limits, over MCP's streamable HTTP, to
+the relay's own agents only:
 
 ```sh
 shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
-  --resource https://mcp.example.com/mcp --tls-cert /tls/cert.pem --tls-key /tls/key.pem
+  --resource https://mcp.example.com/mcp --tls-cert /tls/cert.pem --tls-key /tls/key.pem \
+  --known-hosts /etc/shellsetu/known_hosts.json
 ```
 
-- **The resource.** `--resource` is the service's canonical URL (https, lowercase host, no query, fragment or
-  trailing slash); MCP is served at its path. It must be one of the `resources` of the agents' registration in
-  `WAG_CONFIG`: the relay issues access tokens for it, and only for agents of that registration.
-- **The authorization server** is the relay: `--authorization-server` is its issuer identifier,
-  `https://PUBLIC_HOST`, which is the default when `--relay` is that address (`--relay ssh.example.com` is read as
-  `https://ssh.example.com`). `--relay` is where the service reaches
-  the relay (an address inside the platform's network is fine); the service checks that the relay's metadata names
-  that issuer before it trusts the relay's keys.
+| Flag | Environment | Default | What it does |
+| --- | --- | --- | --- |
+| `--http` | `SHELLSETU_MCP_LISTEN` | required | the address to listen on |
+| `--relay` | `SHELLSETU_MCP_RELAY`, else `SHELLSETU_SERVER` | required | where the service reaches the relay (an internal address is fine; `ssh.example.com` is read as `https://ssh.example.com`) |
+| `--resource` | `SHELLSETU_MCP_RESOURCE` | required | the service's canonical URL (https, lowercase host, no query, fragment or trailing slash, not under `/.well-known/`); MCP is served at its path. It must be in `WAG_RELAY_RESOURCES` and in the registrations' `resources` |
+| `--authorization-server` | `SHELLSETU_MCP_AUTHORIZATION_SERVER` | the relay's origin | the relay's issuer identifier, `https://PUBLIC_HOST`; the relay's metadata must name it |
+| `--name` | `SHELLSETU_MCP_NAME` | `ShellSetu` | `resource_name` in the metadata |
+| `--tls-cert`, `--tls-key` | `SHELLSETU_MCP_TLS_CERT`, `SHELLSETU_MCP_TLS_KEY` | none | serve TLS with this certificate and key (PEM) |
+| `--behind-tls` | `SHELLSETU_MCP_BEHIND_TLS` | `false` | a proxy in front terminates TLS: serve plain HTTP on a non-loopback address. Without TLS or this, only loopback is served |
+| `--max-sessions` | `SHELLSETU_MCP_MAX_SESSIONS` | `64` | MCP sessions at once, in all (429 over it) |
+| `--max-sessions-per-agent` | `SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT` | `4` | MCP sessions at once for one agent (429 over it) |
+| `--max-concurrent-calls` | `SHELLSETU_MCP_MAX_CONCURRENT_CALLS` | `4` | tool calls in flight at once in one session (more are answered with an error) |
+| `--max-body` | `SHELLSETU_MCP_MAX_BODY` | `8388608` | the largest request body, in bytes |
+| `--idle-timeout` | `SHELLSETU_MCP_IDLE_TIMEOUT` | `10m` | close a session without requests for this long |
+| `--session-timeout` | `SHELLSETU_MCP_SESSION_TIMEOUT` | `1h` | close any session this old |
+| `--read-only` | `SHELLSETU_MCP_READ_ONLY` | `false` | refuse `write_file`, and `run_command` but for a few read-only commands (as `shellsetu mcp --read-only`) |
+| `--known-hosts` | `SHELLSETU_MCP_KNOWN_HOSTS` | none | a known hosts file of shellsetu's whose host keys are trusted; read once, never written |
+| `--accept-new-host-keys` | `SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS` | `false` | trust a server's host key the first time an agent meets it (in memory only) |
+
+A flag given wins over its environment variable.
+
 - **Its metadata** (RFC 9728) is at `/.well-known/oauth-protected-resource` with the resource's path after it
   (`/.well-known/oauth-protected-resource/mcp`; the bare path only for a resource without one, §3.3): `resource`,
-  `authorization_servers` (the relay), `bearer_methods_supported` (`header`) and `resource_name` (`--name`, default
-  ShellSetu). A resource under `/.well-known/` is refused.
+  `authorization_servers` (the relay), `bearer_methods_supported` (`header`) and `resource_name`.
 - **Each request** carries the relay's access token as `Authorization: Bearer` (one in the address is refused, 400
   with `error="invalid_request"`). The service checks it against the relay's key set: ES256, type `at+jwt`, issued
   by the relay, this resource as its only audience, within its time, and one of the relay's agents (`sub`
   `wag:<name>`, its `agent` and its registration). Otherwise it answers 401 with `WWW-Authenticate: Bearer
   resource_metadata="<the metadata's address>"`, and `error="invalid_token"` when a token was given, which is how an
   MCP client finds the relay.
-- **The relay's keys** are fetched from the relay (one fetch at a time, whoever is waiting), again for a key the
-  service does not hold (at most every 30 s), and when they are 10 minutes old, so that a key the relay dropped stops
-  being trusted. While the relay cannot be read, keys already held keep working, and a token of a key not held is
-  answered 503 with `Retry-After` (not 401: the token may well be good), for 5 s before the relay is asked again.
-- **Toward the relay** the service presents the same access token on the agent API, which checks it again with
-  the agent's mapping: the servers it lists, the tickets and the certificate for its principal. For that, the
-  service's resource must be configured at the relay as one that fronts it: listed in `WAG_RELAY_RESOURCES` (and in
-  the registration's `resources`). The agent API takes no other access token, even one the relay issued for another
-  resource its registrations list. This departs from the letter of MCP's rule that a server uses a separate token
-  of its own toward what it calls (no token passthrough), and it is still safe here: the relay is the token's
-  issuer and the agent API's authorization server, it checks the token and the agent's mapping again on every use,
-  and the token lives minutes (`WAG_TOKEN_LIFETIME`). A stolen token can do what the MCP service can do for that
-  agent, at the relay directly: list its servers, get tickets and a certificate for its principal, until it
-  expires; it bypasses the service's own `--read-only` and limits, but never the agent's mapping, the agent policy
-  or the relay's limits. RFC 8693 token exchange at the relay (a token of the relay's own for the service to use)
-  is the planned follow-up.
-- **Sessions.** Each MCP session belongs to the agent whose token opened it; a token of another agent cannot use it.
-  Per session the service makes a key in memory, has the relay sign it for the agent (`clientKind` `agent`), and
-  gets a ticket per connection, exactly as the command-line client does; it logs in as the certificate's one
-  principal. Keys, certificates and tokens are never written or logged.
-- **Host keys** are trusted from `--known-hosts`: a known hosts file of shellsetu's (`shellsetu ssh` keeps one per
-  relay under its configuration directory), read once and never written. Use it in production. With
-  `--accept-new-host-keys` a server's key is also trusted the first time an agent's session meets it, in memory only
-  and for that agent only (each agent keeps its own): trust on first use, so a connection that is intercepted the
-  first time is trusted from then on, until the service restarts. Each agent's store is kept that long and is
-  bounded: an agent reaches only the servers its mapping allows, so it holds at most that many keys.
-- **Limits.** `--max-sessions` (64) and `--max-sessions-per-agent` (4) at once (more is 429; a request that makes
-  no session gives its place back at once), `--max-concurrent-calls` (4 tool calls in flight at once in a session;
-  more are answered with an error), `--max-body` (8 MiB), `--idle-timeout` (10m) and `--session-timeout` (1h). A
-  JSON-RPC batch is refused (400): MCP has had none since 2025-06-18. `--read-only` is as `shellsetu mcp
-  --read-only`.
-- **TLS.** `--tls-cert` and `--tls-key` serve TLS; `--behind-tls` serves plain HTTP when a proxy in front terminates
-  TLS (it must pass the `Host` header on: the service answers only for its resource's host, letter case and the
-  default port aside, 421 otherwise). Without
-  either it refuses to listen on anything but a loopback address.
-- One line per tool call (`mcp tool call`: agent, tool, server, outcome, duration; never what a call carried or
-  returned), as JSON on standard error ([LOGS.md](LOGS.md)).
+- **The relay's keys** are fetched from the relay (one fetch at a time), again for a key the service does not hold (at
+  most every 30 s), and when they are 10 minutes old, so that a key the relay dropped stops being trusted. While the
+  relay cannot be read, keys already held keep working, and a token of a key not held is answered 503 with
+  `Retry-After` (not 401: the token may well be good), for 5 s before the relay is asked again.
+- **Toward the relay** the service presents the same access token on the agent API, which checks it again with the
+  agent's mapping. This departs from the letter of MCP's rule that a server uses a separate token of its own toward
+  what it calls (no token passthrough), and it is still safe here: the relay is the token's issuer and the agent
+  API's authorization server, it checks the token and the agent's mapping again on every use, and the token lives
+  minutes. A stolen token can do what the service can do for that agent, at the relay directly, until it expires: it
+  bypasses the service's `--read-only` and limits, never the agent's mapping, the agent policy or the relay's limits.
+  RFC 8693 token exchange at the relay is the planned follow-up ([Security model](how-it-works/security-model.md)).
+- **Sessions.** Each MCP session belongs to the agent whose token opened it; a token of another agent cannot use it
+  (403). Per session the service makes a key in memory, has the relay sign it for the agent, and gets a ticket per
+  connection, exactly as the command-line client does; it logs in as the certificate's one principal. Keys,
+  certificates and tokens are never written or logged.
+- **Host keys.** Use `--known-hosts` in production: a known hosts file of shellsetu's (`shellsetu ssh` keeps one per
+  relay under its configuration directory, `known_hosts/<hash>.json`). With `--accept-new-host-keys` a server's key is
+  also trusted the first time an agent's session meets it, in memory only and for that agent only: trust on first
+  use, so a connection that is intercepted the first time is trusted from then on, until the service restarts. Each
+  agent's store is kept that long and is bounded: an agent reaches only its mapping's servers.
+- **Requests.** A JSON-RPC batch is refused (400): MCP has had none since 2025-06-18. The service answers only for its
+  resource's host, letter case and the default port aside (421 otherwise): a proxy in front must pass `Host` on.
+- **Logs.** JSON lines on standard error: one per tool call (`mcp tool call`: agent, tool, server, outcome, duration;
+  never what a call carried or returned), and the lines in [LOGS.md](LOGS.md#the-remote-mcp-service).
 
-Every flag has an environment variable for a container's settings: `SHELLSETU_MCP_LISTEN` (`--http`),
-`SHELLSETU_MCP_RELAY` (else `SHELLSETU_SERVER`), `SHELLSETU_MCP_RESOURCE`, `SHELLSETU_MCP_AUTHORIZATION_SERVER`,
-`SHELLSETU_MCP_NAME`, `SHELLSETU_MCP_TLS_CERT`, `SHELLSETU_MCP_TLS_KEY`, `SHELLSETU_MCP_BEHIND_TLS`,
-`SHELLSETU_MCP_MAX_SESSIONS`, `SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT`, `SHELLSETU_MCP_MAX_CONCURRENT_CALLS`,
-`SHELLSETU_MCP_MAX_BODY`,
-`SHELLSETU_MCP_IDLE_TIMEOUT`, `SHELLSETU_MCP_SESSION_TIMEOUT`, `SHELLSETU_MCP_READ_ONLY`, `SHELLSETU_MCP_KNOWN_HOSTS`
-and `SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS`; a flag given wins.
+**Deploying it** (for whoever runs the platform's containers; the image and manifests are theirs): one more service,
+separate from the relay, running the `shellsetu` binary (`make cli` builds it for Linux, macOS and Windows, amd64 and
+arm64) with `mcp serve` and the settings above as environment variables. It needs:
 
-**Pointing the platform at it.** On the agent's platform, add a remote MCP server whose URL is the resource
-(`https://mcp.example.com/mcp`). The platform's MCP client finds the relay from the 401 and the metadata, presents
-the agent's Workload Authorization Grant at the relay's token endpoint for that resource, and uses the access token
-it gets. The registration in `WAG_CONFIG` names the platform as issuer (its keys, the tenant pin) and lists the
-resource, `WAG_RELAY_RESOURCES` names it as fronting the relay, and an entry in `agents` maps the agent to its
-principal and servers.
+- inbound HTTPS from the agents' platform at the resource's host, on the default port (its own TLS, or a proxy's with
+  `--behind-tls` that passes `Host` on);
+- outbound HTTPS to the relay: its API, its `/.well-known/` routes, and the WebSocket the SSH sessions go through;
+- no volume and no secret beyond the TLS key (it writes nothing; `--known-hosts`, if used, is a read-only file);
+  tokens arrive with each request;
+- one replica, or a load balancer that keeps a session on one replica (by the `Mcp-Session-Id` header): sessions
+  live in memory.
 
-**Deploying it** (for whoever runs the platform's containers; the image and manifests are theirs): one more
-service, separate from the relay, running the `shellsetu` binary (`make cli` builds it for Linux, macOS and Windows,
-amd64 and arm64) with `mcp serve` and the settings above. It needs outbound HTTPS to the relay (its API and
-`/.well-known/` routes, and the WebSocket the SSH sessions go through), an inbound HTTPS address for the platform
-(its own TLS or a proxy's), no volume (it writes nothing; `--known-hosts`, if used, is a read-only file), and no
-secret beyond the TLS key: tokens arrive with each request. One replica serves its sessions in memory; behind
-several, the load balancer must keep a session on one replica (by the `Mcp-Session-Id` header).
+#### Claude Managed Agents
 
-The relay's settings are in [Environment variables](#environment-variables) under `WAG_*`, and the log lines in
-[LOGS.md](LOGS.md).
+What follows is from Anthropic's public documentation:
+[Workload authorization grants](https://platform.claude.com/docs/en/managed-agents/workload-authorization-grants) and
+[Accept workload authorization grants](https://platform.claude.com/docs/en/managed-agents/accept-workload-authorization-grants).
+WAG there is a beta available by request.
+
+1. **In your Anthropic organization**, add a credential of type `wag` to a vault, with `mcp_server_url` the MCP
+   service's resource (`https://mcp.example.com/mcp`) and, if you use them, `scope`. The answer names your
+   organization's issuer, `https://identity.anthropic.com/issuers/iss_…`; it is the same for all your `wag`
+   credentials. Reference the vault when you start a session, and declare the MCP server on the agent.
+2. **In `WAG_CONFIG`**, add a registration with that issuer, `"discovery": "openid"` (its keys are found through
+   `/.well-known/openid-configuration` under the issuer), the tenant pin `{"claim": "tenant", "value": "iss_…"}` (the
+   ID at the end of the issuer), and a policy that names your workspace or agents and lists the resource. Map each
+   agent by its `agent_id` (`agent_…`), and its `workspace` (`wrkspc_…`) if you want both to hold.
+3. **On the relay**, put the resource in `WAG_RELAY_RESOURCES`.
+
+Anthropic finds the relay through the MCP service's metadata (it uses the first authorization server listed), sends
+the grant with `resource` set to the service's resource and `aud` the relay's issuer, and uses the access token until
+it nears expiry or the service answers 401. Grants live at most 45 seconds and carry `iss`, `sub`
+(`wimse://identity.anthropic.com/issuers/iss_…/agent/agent_…`), `tenant`, `workspace`, `agent_id`, `platform`
+`managed_agents`, and optionally `nickname`, `scope` and `aud_tenant`. A refused grant shows in the session as
+`mcp_authentication_failed_error`; a token endpoint that cannot be reached as `mcp_connection_failed_error`.
+
+#### Claude Tag
+
+What follows is from Anthropic's public documentation:
+[Connect an authorization server](https://claude.com/docs/claude-tag/admins/federated-access/authorization-server),
+[Identity token reference](https://claude.com/docs/claude-tag/admins/federated-access/token-reference) and
+[Connect a service that isn't in the list](https://claude.com/docs/claude-tag/admins/connections/custom). Claude Tag's
+identity tokens come from one issuer shared by every Claude Tag organization, `https://identity.anthropic.com/agents`
+(keys at `https://identity.anthropic.com/agents/jwks.json`), live 10 minutes, and name your organization in `tenant`
+(`org_…`) and the agent, one per Slack channel, in `agent_id` (`cagt_…`) and `sub`
+(`wimse://identity.anthropic.com/org/org_…/agent/cagt_…`).
+
+1. **In `WAG_CONFIG`**, add a registration with `"profile": "claude_tag"` and the tenant pin
+   `{"claim": "tenant", "value": "org_…"}` (the console's **Tenant ID for tokens**); the profile sets the issuer,
+   keys, lifetime and the subject check itself. Its policy lists the resource; map each agent by its `agent_id`, which
+   the console does not show: it is in the relay's `WAG refused` line (`agent_not_mapped`) the first time the agent
+   calls, or in the token Anthropic's documentation shows how to decode.
+2. **On the relay**, put the resource in `WAG_RELAY_RESOURCES`.
+3. **In the Claude Tag admin settings** (Federated agent access, **Authorization servers**), connect the relay:
+   **Token endpoint** `https://ssh.example.com/api/v1/oauth/token`, **Issuer URL** `https://ssh.example.com` (the
+   relay's issuer, on the token endpoint's host: the token's audience), **Resource** the MCP service's resource
+   (required: the relay refuses a grant without one), and **Allowed API hosts** the MCP service's host
+   (`mcp.example.com`). Confirm the subject check: the tenant pin and the profile are it. The relay's access tokens
+   last `WAG_TOKEN_LIFETIME` (5 to 15 minutes), which Claude Tag caches.
+4. **Give Claude the MCP server** as Claude Tag documents for a custom MCP server: a plugin whose `.mcp.json` points
+   at the resource, in the bundle where the connection applies.
+
+Not verified against Claude Tag itself, and not stated in its public documentation: that an authorization-server
+connection's token reaches a custom MCP server through the plugin (its pages pair a plugin with a credential for the
+MCP server's host, and say the connection attaches its token to every request to its allowed hosts), and how Claude
+Tag answers the MCP service's 401 and metadata. The relay side is tested with stand-ins for both platforms' tokens.
+
+#### A worked example
+
+From nothing to an agent running a command, with a relay at `https://ssh.example.com`, the MCP service at
+`https://mcp.example.com/mcp`, an agent of Claude Managed Agents and one of Claude Tag. A test reads the settings and
+the file below and loads them as the relay does (`internal/logcontract`); the end-to-end suite's `wag` group runs the
+same steps against a relay, the service and a stand-in platform (`make e2e`).
+
+On the relay host, make its keys (the CA key only for the relay's own CA):
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out /etc/shellsetu/relay-signing.pem
+ssh-keygen -t ed25519 -N '' -C shellsetu-ca -f /etc/shellsetu/ca_key
+chmod 600 /etc/shellsetu/relay-signing.pem /etc/shellsetu/ca_key
+```
+
+The relay's settings (sign-in and servers as you already have them; the agent and WAG lines are new):
+
+```sh
+PUBLIC_HOST=ssh.example.com
+OIDC_ISSUER=https://login.example.com/tenant/v2.0
+OIDC_CLIENT_ID=shellsetu
+SSH_TARGETS=web-1=10.0.0.11,web-2=10.0.0.12,db-1=10.0.0.21
+CERT_ISSUER=local
+LOCAL_CA_KEY_FILE=/etc/shellsetu/ca_key
+LOCAL_CA_PRINCIPALS=ops
+AGENT_ACCESS=on
+AGENT_TARGETS=web-*
+WAG_ACCESS=on
+WAG_CONFIG=/etc/shellsetu/wag.json
+WAG_RELAY_RESOURCES=https://mcp.example.com/mcp
+RELAY_SIGNING_KEY=file:/etc/shellsetu/relay-signing.pem
+```
+
+`/etc/shellsetu/wag.json`:
+
+```json
+{
+  "registrations": [
+    {
+      "id": "managed-agents",
+      "issuer": "https://identity.anthropic.com/issuers/iss_EXAMPLE",
+      "discovery": "openid",
+      "tenant": { "claim": "tenant", "value": "iss_EXAMPLE" },
+      "policy": {
+        "claims": { "workspace": ["wrkspc_EXAMPLE"] },
+        "resources": ["https://mcp.example.com/mcp"]
+      }
+    },
+    {
+      "id": "claude-tag",
+      "profile": "claude_tag",
+      "tenant": { "claim": "tenant", "value": "org_EXAMPLE" },
+      "policy": { "resources": ["https://mcp.example.com/mcp"] }
+    }
+  ],
+  "agents": [
+    {
+      "name": "deploy",
+      "registration": "managed-agents",
+      "agent_id": "agent_EXAMPLE",
+      "workspace": "wrkspc_EXAMPLE",
+      "principal": "agent-deploy",
+      "targets": ["web-*"]
+    },
+    {
+      "name": "oncall",
+      "registration": "claude-tag",
+      "agent_id": "cagt_EXAMPLE",
+      "principal": "agent-oncall",
+      "targets": ["web-1"]
+    }
+  ]
+}
+```
+
+On each server the agents reach, trust the CA and create the agents' accounts (`agent-deploy`, `agent-oncall`), as
+for people ([Prepare your servers](getting-started/prepare-your-servers.md)): `curl
+https://ssh.example.com/api/v1/certificates/ca` prints the CA's public key for `TrustedUserCAKeys`.
+
+The MCP service, on its own host:
+
+```sh
+shellsetu mcp serve --http 0.0.0.0:443 --relay https://ssh.example.com \
+  --resource https://mcp.example.com/mcp --tls-cert /tls/fullchain.pem --tls-key /tls/key.pem \
+  --known-hosts /etc/shellsetu/known_hosts.json
+```
+
+Then point the platform at `https://mcp.example.com/mcp` ([Claude Managed Agents](#claude-managed-agents),
+[Claude Tag](#claude-tag)). What the platform does, by hand (`$GRANT` is a grant the platform signed):
+
+```sh
+curl -s https://ssh.example.com/api/v1/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+  --data-urlencode "assertion=$GRANT" --data-urlencode resource=https://mcp.example.com/mcp
+# {"access_token":"eyJ...","token_type":"Bearer","expires_in":300}
+curl -s https://mcp.example.com/mcp -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' -D -
+# the answer's Mcp-Session-Id header names the session; send notifications/initialized, then:
+curl -s https://mcp.example.com/mcp -H "Authorization: Bearer $ACCESS_TOKEN" -H "Mcp-Session-Id: $SESSION" \
+  -H 'Mcp-Protocol-Version: 2025-06-18' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_command","arguments":{"server":"web-1","command":"uptime"}}}'
+```
+
+The relay logs `WAG accepted` (with `agent_name=deploy`) and `certificate issued` (with `principal=agent-deploy`), the
+service `mcp tool call` (`agent=wag:deploy`, `tool=run_command`, `outcome=ok`), and the server's sshd the login of
+`agent-deploy` with the key ID `wag:deploy`.
+
+#### Troubleshooting WAG
+
+Every refusal names its reason in the relay's or the service's log; the agent sees only the code.
+
+**At startup.** A warning ending `WAG access is off until it is fixed` names the setting to fix (sign-in,
+`PUBLIC_HOST`, `AGENT_ACCESS`, `WAG_CONFIG`, `RELAY_SIGNING_KEY`, `RELAY_REPLICAS` without `WAG_REPLAY_REDIS_URL`,
+`WAG_RELAY_RESOURCES`, `WAG_ISSUER_AUDIENCE`, `WAG_VAULT_*`, an agent entry). The log lines:
+
+| Log line | What to do |
+| --- | --- |
+| `WAG access is on: agents may exchange a Workload Authorization Grant for an access token` | nothing: check the registrations and `relay_resources` it names |
+| `agents' certificates are signed on an agents' path` | nothing: the issuer it names signs the agents' certificates |
+| `WAG access is off: its authorization server cannot be built` | read its `cause`; usually `WAG_CONFIG` or the signing key |
+| `the relay's signing key is ready` | nothing |
+| `the relay's signing key cannot be read yet; WAG tokens wait for it` | check the key service's address and the relay's permission on the key; tokens are refused with `temporarily_unavailable` meanwhile |
+| `the relay's signing key is not a P-256 (ES256) key; WAG tokens are refused until it is` | use a P-256 key |
+| `WAG accepted` | nothing: a token was issued for the agent it names |
+| `WAG refused` | its `reason`, in the table below |
+| `a WAG was accepted but no access token could be signed` | the signing key or key service failed; read `cause` |
+| `remote MCP service serving` | nothing: check the resource and authorization server it names |
+| `mcp tool call` | `outcome` `failed`: the tool's answer (the relay or the server refused; a timeout); `refused`: over `--max-concurrent-calls`; `error`: the call itself failed |
+| `mcp session refused` | over `--max-sessions` (`max_sessions`) or `--max-sessions-per-agent` (`max_sessions_per_agent`): close sessions or raise the limit |
+| `the relay's keys cannot be read` | the service cannot read the relay's metadata or keys, or the metadata names another issuer than `--authorization-server`: check `--relay`, the network and `PUBLIC_HOST` |
+
+**The token endpoint** answers OAuth errors (`error`, and `error_description` for the agent's platform); the
+`WAG refused` line has the `reason` and who must act (`actor`):
+
+| `error` | Status | Cause |
+| --- | --- | --- |
+| `invalid_request` | 400 | the request is malformed: method, content type, a missing or repeated parameter, an assertion that is too large |
+| `unsupported_grant_type` | 400 | not the JWT bearer grant |
+| `invalid_grant` | 400 | the grant was refused: the `reason` says why (below) |
+| `invalid_target` | 400 | no `resource`, one given twice, one that is not an absolute https URI, or one the registration does not list |
+| `invalid_scope` | 400 | a scope the policy does not allow |
+| `temporarily_unavailable` | 503, or 429 | an issuer's keys or the replay store cannot be reached, the signing key is not ready; 429 with `Retry-After`: over `WAG_TOKEN_REQUESTS_PER_MINUTE` |
+| `server_error` | 500 | a fault of the relay's; read the log |
+
+| `reason` | Cause and what to do |
+| --- | --- |
+| `malformed` | not a JWT: the platform sent something else |
+| `typ_invalid` | the header's `typ` is not `oauth-wag+jwt` |
+| `alg_not_allowed` | an algorithm the registration does not allow (ES256 only, never `none` or HMAC) |
+| `crit_unsupported` | a `crit` header the relay does not know |
+| `issuer_unknown` | no registration has this issuer: add one, or check the issuer URL exactly |
+| `tenant_unknown` | the registration's tenant pin does not match: check `tenant.value` |
+| `issuer_ambiguous` | several registrations could take this grant: make the issuers or tenants distinct |
+| `key_not_found` | the issuer's keys hold no key with this `kid` (after a refetch) |
+| `signature_invalid` | the signature does not verify |
+| `claim_missing`, `claim_invalid` | a required claim is absent or wrong (`sub`, `jti`, times, the Claude Tag subject) |
+| `aud_mismatch` | the grant's `aud` is neither `https://PUBLIC_HOST` nor the token endpoint: check `PUBLIC_HOST` and the platform's audience (Claude Tag's **Issuer URL**) |
+| `aud_tenant_invalid` | an `aud_tenant` the registration does not list |
+| `expired`, `not_yet_valid` | outside its time: check both clocks |
+| `lifetime_exceeded` | the grant lives longer than the registration allows |
+| `replay` | this grant (`jti`) was used before; with several relays, check `WAG_REPLAY_REDIS_URL` |
+| `cnf_unsupported` | a proof-of-possession grant, which the relay does not take |
+| `keys_unavailable` | the issuer's keys cannot be fetched now (503): check the relay's outbound network |
+| `replay_unavailable` | the replay store cannot be reached (503): check Redis |
+| `agent_not_allowed` | the registration's policy does not name this agent: widen the policy's subjects or claims |
+| `scope_not_allowed` | a scope the policy does not list |
+| `resource_missing`, `resource_not_allowed` | no resource, or one the policy does not list: add the MCP service's resource |
+| `agent_not_mapped` | the grant is good but no entry of `agents` matches it, or several do: add or fix the entry (its `agent_id`, `subject`, `workspace`) |
+| `request_invalid` | the request itself (see `invalid_request`) |
+| `internal` | a fault of the relay's; read `cause` |
+
+**The relay's agent API** (with the agent's access token):
+
+| Status and `code` | Cause |
+| --- | --- |
+| 401 `sign_in_required` | the access token is not good here: expired, another relay's key, a resource not in `WAG_RELAY_RESOURCES` (or not its registration's), or an agent no longer mapped the same way |
+| 403 `user_name_reserved` | a person whose sign-in name reads as `wag:…`, while WAG is on |
+| 403 `agent_not_allowed` | something only a person may have (AI suggestions) |
+| 403 `agent_target_not_allowed` | a server outside the agent's mapping or `AGENT_TARGETS`, or an `addr:` target |
+| 403 `agent_access_policy_required` | an access service is configured: it states nothing about the relay's agents |
+| 403 `agent_access_off` | `AGENT_ACCESS` is off |
+| 403 `agent_certificates_off` | no agents' certificate path (for an agent of the agent app, while WAG's path is the only one) |
+| 403 `agent_network_not_allowed` | an address outside `AGENT_ALLOWED_NETWORKS` |
+| 429 `agent_limit` | the agent's sessions, tickets or certificates per minute |
+
+**The MCP service:**
+
+| Status | Cause |
+| --- | --- |
+| 400 | a token in the address (`error="invalid_request"`), a JSON-RPC batch, or a request MCP does not allow |
+| 401 | no token (with `resource_metadata`), or one the service does not take (`error="invalid_token"`): another resource, issuer or key, expired, not an agent's |
+| 403 | another agent's token in a session |
+| 404 | an MCP session that ended (idle or session timeout): the client starts a new one |
+| 421 | a `Host` that is not the resource's: a proxy in front must pass it on |
+| 429 | over `--max-sessions` or `--max-sessions-per-agent`, with `Retry-After` |
+| 503 | the relay's keys cannot be read and the token's key is not held, with `Retry-After` |
 
 ## Run locally
 
