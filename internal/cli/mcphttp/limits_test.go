@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -168,19 +169,104 @@ func errorText(result *mcp.CallToolResult) error {
 	return errors.New(text)
 }
 
-func TestTheKnownHostsOfAgentsWithoutSessionsAreForgotten(t *testing.T) {
+func TestAnAgentsKnownHostsAreKeptUntilTheServiceRestarts(t *testing.T) {
 	w := newWorld(t, nil)
-	session, err := w.connect(t, w.relay.token(t, w.resource, "deploy", nil, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept, gone := w.service.knownHostsOf("wag:deploy"), w.service.knownHostsOf("wag:backup")
+	kept := w.service.knownHostsOf("wag:backup")
+	w.clock.advance(w.service.settings.SessionTimeout + time.Hour)
 	w.service.Prune()
-	if w.service.knownHostsOf("wag:deploy") != kept {
-		t.Error("an agent with a session lost its known hosts")
+	if w.service.knownHostsOf("wag:backup") != kept {
+		t.Error("an agent's known hosts were forgotten: a key trusted on first use could be trusted afresh")
 	}
-	if w.service.knownHostsOf("wag:backup") == gone {
-		t.Error("an agent without a session kept its known hosts")
+}
+
+func TestABatchCannotTakeMoreSessionsThanItsPlace(t *testing.T) {
+	w := newWorld(t, func(s *Settings) { s.MaxSessions, s.MaxSessionsPerAgent = 1, 1 })
+	token := w.relay.token(t, w.resource, "deploy", nil, nil)
+	batch := `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}]`
+	for range 20 {
+		req, _ := http.NewRequest(http.MethodPost, w.resource, strings.NewReader("  \n"+batch))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusBadRequest || response.Header.Get(sessionHeader) != "" {
+			t.Fatalf("a batch: %d, session %q", response.StatusCode, response.Header.Get(sessionHeader))
+		}
 	}
-	_ = session.Close()
+	if live := w.service.liveSessions(); live != 0 {
+		t.Errorf("%d sessions after the batches", live)
+	}
+	if _, err := w.connect(t, token); err != nil {
+		t.Fatalf("the one place: %v", err)
+	}
+	if _, err := w.connect(t, token); err == nil {
+		t.Error("a second session over the limit")
+	}
+}
+
+// liveSessions counts the places held now.
+func (s *Service) liveSessions() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions)
+}
+
+// atHeader records how many places the service held when the answer's header was written.
+type atHeader struct {
+	*httptest.ResponseRecorder
+	service *Service
+	held    int
+	seen    bool
+}
+
+func (a *atHeader) WriteHeader(status int) {
+	if !a.seen {
+		a.held, a.seen = a.service.liveSessions(), true
+	}
+	a.ResponseRecorder.WriteHeader(status)
+}
+
+func (a *atHeader) Write(p []byte) (int, error) {
+	if !a.seen {
+		a.WriteHeader(http.StatusOK)
+	}
+	return a.ResponseRecorder.Write(p)
+}
+
+func TestAPlaceIsFreeBeforeTheAnswerToARequestThatMadeNoSession(t *testing.T) {
+	w := newWorld(t, nil)
+	token := w.relay.token(t, w.resource, "deploy", nil, nil)
+	handler := w.service.Handler()
+	for method, held := range map[string]int{"server/discover": 0, "ping": 0, "initialize": 1} {
+		body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+		req := httptest.NewRequest(http.MethodPost, w.resource, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		answer := &atHeader{ResponseRecorder: httptest.NewRecorder(), service: w.service}
+		handler.ServeHTTP(answer, req)
+		if answer.held != held {
+			t.Errorf("%s (%d): %d places held when it was answered, want %d", method, answer.Code, answer.held, held)
+		}
+		w.service.closeAll()
+	}
+}
+
+// closeAll closes every session the service holds a place for.
+func (s *Service) closeAll() {
+	s.mu.Lock()
+	var held []*agentSession
+	for session := range s.sessions {
+		held = append(held, session)
+	}
+	s.mu.Unlock()
+	for _, session := range held {
+		if mcpSession, _ := session.state(); mcpSession != nil {
+			_ = mcpSession.Close()
+		}
+	}
 }
