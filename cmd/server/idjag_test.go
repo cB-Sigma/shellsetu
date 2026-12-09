@@ -139,4 +139,10 @@ func TestThePolicyIsSetOnlyOnASignIn(t *testing.T) {
 	if newPolicy(logger, nil, &httpapi.Access{}) != nil {
 		t.Error("a policy without settings")
 	}
+	broken := &config.Policy{Protocol: config.PolicyOPA, Broken: true, Problems: []string{"POLICY_TIMEOUT"}}
+	logs.Reset()
+	if point := newPolicy(logger, broken, access); point == nil || access.Policy != point || !strings.Contains(logs.String(), "level=ERROR") ||
+		!strings.Contains(logs.String(), "the external policy is misconfigured") {
+		t.Errorf("broken settings: %v %s", point, logs.String())
+	}
 }

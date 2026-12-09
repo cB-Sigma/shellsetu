@@ -86,8 +86,18 @@ describe("chooseSource", () => {
 		expect(setup.calls).toEqual(["vault login current", `vault sign hvs.abc ${PUBLIC}`]);
 	});
 
+	it("never signs from the browser for another 503: the external policy that cannot be asked stays a refusal", async () => {
+		for (const answer of [{ code: "policy_unavailable", message: "the access policy cannot be asked right now; try again shortly" }, { code: "misconfigured" }, {}]) {
+			const setup = parts(503, answer);
+			const source = chooseSource({ ...vaultSettings, signing: "relay" }, setup.parts);
+			await expect(source.sign(PUBLIC, (await source.token()) ?? "")).rejects.toMatchObject({ status: 503 });
+			expect(setup.calls).toEqual([]);
+		}
+	});
+
 	it("passes every other refusal of the relay on, without asking Vault", async () => {
 		const cases: [number, unknown, string | RegExp][] = [
+			[403, { code: "policy_denied", message: "the access policy does not allow this" }, "the access policy does not allow this"],
 			[403, { code: "certificate_refused", reason: "role not found" }, "The certificate service refused: role not found"],
 			[429, { code: "certificate_rate_limited" }, /Try again in a minute/],
 			[400, { code: "public_key_unsupported", message: "only Ed25519 and ECDSA P-256 public keys are signed" }, "only Ed25519 and ECDSA P-256 public keys are signed"],

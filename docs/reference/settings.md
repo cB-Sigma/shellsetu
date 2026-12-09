@@ -92,13 +92,18 @@ Managed Agents or Claude Tag. See [AI agents with WAG](../terminal-and-agents/wa
 
 See [External policy (AuthZEN / OPA)](../integrations/policy.md).
 
+!!! danger "It fails closed"
+    Once `POLICY_DECISION_POINT` is set, any `POLICY_*` setting that cannot be used is logged as an ERROR, and every
+    token, session and certificate the point would be asked about is refused (503) until it is fixed, as with
+    sign-in set incompletely. `POLICY_*` settings without `POLICY_DECISION_POINT` only warn.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `POLICY_DECISION_POINT` | unset | `authzen:<https URL>` or `opa:<https URL>/v1/data/<path>`: asked before tokens, sessions and certificates; only a yes allows. Needs sign-in |
+| `POLICY_DECISION_POINT` | unset | `authzen:<https URL>` (the PDP's URL, not its `/access/v1/evaluation`) or `opa:<https URL>/v1/data/<path>`: asked before tokens, sessions and certificates; only a yes allows. Needs sign-in |
 | `POLICY_TIMEOUT` | `2s` | one decision's limit, `100ms` to `10s` |
 | `POLICY_CACHE_TTL` | `60s` | how long a yes is remembered, `0` to `60s` |
 | `POLICY_TOKEN_FILE` | unset | **secret** (owner-only file): a bearer token for the point |
-| `POLICY_SUBJECT_KEY` | unset | **secret**: `file:<path>` (owner-only, 32 bytes or more) for people's HMAC subject IDs; required unless `POLICY_SUBJECT=plain` |
+| `POLICY_SUBJECT_KEY` | unset | **secret**: `file:<path>` (owner-only): its bytes, less one trailing line end, 32 or more, key people's HMAC subject IDs; required unless `POLICY_SUBJECT=plain` |
 | `POLICY_SUBJECT` | `hmac` | `plain`: send people's relay user IDs as they are |
 | `POLICY_SUBJECT_EMAILS` | `off` | with `plain`: `on` sends IDs that read as e-mail addresses too |
 

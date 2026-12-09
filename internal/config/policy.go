@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"net/url"
 	"strings"
 	"time"
@@ -21,13 +22,17 @@ type Policy struct {
 	CacheTTL time.Duration
 	// Token, when set, is sent as a bearer token to the decision point (POLICY_TOKEN_FILE). Never logged.
 	Token string
-	// SubjectKey is the HMAC-SHA256 key people's subject IDs are made with (POLICY_SUBJECT_KEY); nil with plain
-	// subjects. Never logged.
+	// SubjectKey is the HMAC-SHA256 key people's subject IDs are made with (POLICY_SUBJECT_KEY): the file's bytes, less
+	// one line end at their end; nil with plain subjects. Never logged.
 	SubjectKey []byte
 	// PlainSubjects sends people's relay user IDs as they are (POLICY_SUBJECT=plain); PlainEmails lets an ID that
 	// reads as an e-mail address be sent too (POLICY_SUBJECT_EMAILS=on, with plain only).
 	PlainSubjects bool
 	PlainEmails   bool
+	// Broken: POLICY_DECISION_POINT is set but the settings cannot be used. The policy then fails closed: every token,
+	// session and certificate it would be asked about is refused, as with sign-in set incompletely. Problems say why.
+	Broken   bool
+	Problems []string
 }
 
 // The protocols a policy decision point speaks (POLICY_DECISION_POINT=<protocol>:<url>).
@@ -45,7 +50,7 @@ const (
 	keyPolicySubject       = "POLICY_SUBJECT"
 	keyPolicySubjectKey    = "POLICY_SUBJECT_KEY"
 	keyPolicySubjectEmails = "POLICY_SUBJECT_EMAILS"
-	policyOff              = ": the external policy is off until it is fixed"
+	policyBroken           = ": the external policy refuses every token, session and certificate until it is fixed"
 	policySubjectPlain     = "plain"
 	// AuthZENEvaluationPath is the AuthZEN 1.0 Access Evaluation endpoint's default path, under the PDP's URL.
 	AuthZENEvaluationPath = "/access/v1/evaluation"
@@ -70,8 +75,8 @@ const (
 // policyKeys mean nothing without POLICY_DECISION_POINT.
 var policyKeys = []string{keyPolicyTimeout, keyPolicyCacheTTL, keyPolicyTokenFile, keyPolicySubject, keyPolicySubjectKey, keyPolicySubjectEmails}
 
-// policy reads the external policy decision point for cfg, whose sign-in is read already: nil when unset, and nil
-// with each problem warned about when it cannot be used.
+// policy reads the external policy decision point for cfg, whose sign-in is read already: nil when unset, and Broken
+// (each problem warned about) when it is set but cannot be used: it then fails closed, never off.
 func (l *loader) policy(cfg Config) *Policy {
 	if l.text(keyPolicyPoint) == "" {
 		if l.anySet(policyKeys) {
@@ -86,13 +91,13 @@ func (l *loader) policy(cfg Config) *Policy {
 	p := &Policy{Timeout: l.duration(keyPolicyTimeout, DefaultPolicyTimeout, minPolicyTimeout, MaxPolicyTimeout, problems),
 		CacheTTL: l.duration(keyPolicyCacheTTL, DefaultPolicyCacheTTL, 0, DefaultPolicyCacheTTL, problems)}
 	p.Protocol, p.URL = l.policyPoint(problems)
-	p.Token = l.policySecret(keyPolicyTokenFile, l.text(keyPolicyTokenFile), 1, problems)
+	p.Token = string(l.policySecret(keyPolicyTokenFile, l.text(keyPolicyTokenFile), 1, problems, bytes.TrimSpace))
 	l.policySubjects(p, problems)
 	if len(problems.found) > 0 {
 		for _, problem := range problems.found {
-			l.warn(problem + policyOff)
+			l.warn(problem + policyBroken)
 		}
-		return nil
+		return &Policy{Protocol: p.Protocol, URL: p.URL, Broken: true, Problems: problems.found}
 	}
 	return p
 }
@@ -110,6 +115,8 @@ func (l *loader) policyPoint(problems *problemList) (string, string) {
 		problems.add("%s=%q is not an https URL (http only on loopback), without query or fragment", keyPolicyPoint, value)
 	case protocol == PolicyOPA && (!strings.HasPrefix(parsed.Path, opaDataPath) || len(parsed.Path) == len(opaDataPath) || strings.HasSuffix(parsed.Path, "/")):
 		problems.add("%s=%q is not OPA's Data API: opa:<https URL>%s<path to a boolean rule>", keyPolicyPoint, value, opaDataPath)
+	case protocol == PolicyAuthZEN && strings.HasSuffix(strings.TrimRight(parsed.Path, "/"), AuthZENEvaluationPath):
+		problems.add("%s=%q names the evaluation endpoint: give the PDP's URL, under which the relay posts to %s", keyPolicyPoint, value, AuthZENEvaluationPath)
 	case protocol == PolicyAuthZEN:
 		return protocol, strings.TrimRight(address, "/") + AuthZENEvaluationPath
 	default:
@@ -124,10 +131,7 @@ func (l *loader) policyPoint(problems *problemList) (string, string) {
 func (l *loader) policySubjects(p *Policy, problems *problemList) {
 	switch subject := l.text(keyPolicySubject); subject {
 	case "", "hmac":
-		p.SubjectKey = []byte(l.policySecret(keyPolicySubjectKey, l.policyKeyFile(problems), MinPolicySubjectKey, problems))
-		if len(p.SubjectKey) == 0 {
-			p.SubjectKey = nil
-		}
+		p.SubjectKey = l.policySecret(keyPolicySubjectKey, l.policyKeyFile(problems), MinPolicySubjectKey, problems, oneLineEnd)
 		if l.text(keyPolicySubjectEmails) != "" {
 			l.warn(keyPolicySubjectEmails + " does nothing without " + keyPolicySubject + "=plain: HMACs are sent, never e-mail addresses")
 		}
@@ -170,21 +174,31 @@ func (l *loader) policyKeyFile(problems *problemList) string {
 	return path
 }
 
-// policySecret reads a secret file of key's (owner-only, at most policyFileLimit bytes), trimmed of surrounding
-// white space, of at least minimum bytes. Empty when path is; never logged.
-func (l *loader) policySecret(key, path string, minimum int, problems *problemList) string {
+// policySecret reads a secret file of key's (owner-only, at most policyFileLimit bytes) as trim leaves it, of at least
+// minimum bytes. Nil when path is empty; never logged.
+func (l *loader) policySecret(key, path string, minimum int, problems *problemList, trim func([]byte) []byte) []byte {
 	if path == "" {
-		return ""
+		return nil
 	}
 	contents, problem := readRegularFileMode(path, policyFileLimit, ownerOnlyForbidden)
-	secret := strings.TrimSpace(string(contents))
+	secret := trim(contents)
 	switch {
 	case problem != "":
 		problems.add("%s %s", key, problem)
 	case len(secret) < minimum:
-		problems.add("%s holds less than %d bytes (white space around it is not counted)", key, minimum)
+		problems.add("%s holds less than %d bytes", key, minimum)
 	default:
 		return secret
 	}
-	return ""
+	return nil
+}
+
+// oneLineEnd is a key file's bytes without one line end at their end ("\n" or "\r\n"), if there is one: the key is
+// the file's bytes, white space and all, as an editor or echo writes them.
+func oneLineEnd(contents []byte) []byte {
+	if trimmed, ok := bytes.CutSuffix(contents, []byte("\r\n")); ok {
+		return trimmed
+	}
+	trimmed, _ := bytes.CutSuffix(contents, []byte("\n"))
+	return trimmed
 }

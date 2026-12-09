@@ -94,6 +94,12 @@ func TestEveryAnswerButYesRefuses(t *testing.T) {
 		"another request ID":    {config.PolicyAuthZEN, otherRequestID, ReasonMalformed, true},
 		"too slow":              {config.PolicyAuthZEN, slow, ReasonTimeout, true},
 		"a yes after the limit": {config.PolicyOPA, answer(`{"result": true}` + strings.Repeat(" ", MaxAnswer)), ReasonOversize, true},
+		"201 with a yes":        {config.PolicyAuthZEN, statusWith(http.StatusCreated, `{"decision": true}`), ReasonStatus, true},
+		"204":                   {config.PolicyOPA, statusWith(http.StatusNoContent, ``), ReasonStatus, true},
+		"decision twice":        {config.PolicyAuthZEN, answer(`{"decision": false, "decision": true}`), ReasonMalformed, true},
+		"result twice":          {config.PolicyOPA, answer(`{"result": true, "result": true}`), ReasonMalformed, true},
+		"data after the object": {config.PolicyAuthZEN, answer(`{"decision": true} {}`), ReasonMalformed, true},
+		"null":                  {config.PolicyOPA, answer(`null`), ReasonMalformed, true},
 	}
 	for name, c := range cases {
 		server := httptest.NewTLSServer(c.handler)
@@ -124,6 +130,14 @@ func answer(body string) http.HandlerFunc {
 // status answers code.
 func status(code int) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+}
+
+// statusWith answers code with body.
+func statusWith(code int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+	}
 }
 
 func redirect(w http.ResponseWriter, req *http.Request) {
@@ -301,5 +315,103 @@ func TestTheDecisionLineMatchesDocsLOGS(t *testing.T) {
 	}
 	for _, missing := range doc.Missing(seen, logDecision) {
 		t.Errorf("no decision wrote %s", missing)
+	}
+}
+
+func TestTheCacheKeyIsTheWholeQuestionButItsTime(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{"decision": true}`)
+	}))
+	t.Cleanup(server.Close)
+	now := time.Now()
+	p, _ := point(t, server, config.PolicyAuthZEN, "", func(c *config.Policy) { c.CacheTTL = time.Minute })
+	p.now = func() time.Time { return now }
+	base := connect(testUser)
+	base.Context.Port = 22
+	p.Decide(context.Background(), base)
+	// The clock moves within the TTL (and with it the question's time): still the same question.
+	now = now.Add(59 * time.Second)
+	if d := p.Decide(context.Background(), base); d.Reason != ReasonCached || calls.Load() != 1 {
+		t.Fatalf("the same question within the TTL: %+v, %d calls", d, calls.Load())
+	}
+	others := map[string]func(*Ask){
+		"another target":  func(a *Ask) { a.Resource.ID = "web-2" },
+		"another action":  func(a *Ask) { a.Action = ActionIssueCertificate },
+		"another port":    func(a *Ask) { a.Context.Port = 2222 },
+		"another client":  func(a *Ask) { a.Context.ClientID = "app-1" },
+		"another kind":    func(a *Ask) { a.Context.ClientKind = "agent" },
+		"personal":        func(a *Ask) { a.Context.Personal = true },
+		"principals":      func(a *Ask) { a.Context.Principals = []string{"root"} },
+		"another subject": func(a *Ask) { a.SubjectType = SubjectUserViaClient },
+	}
+	for name, change := range others {
+		ask := base
+		change(&ask)
+		before := calls.Load()
+		if d := p.Decide(context.Background(), ask); d.Reason == ReasonCached || calls.Load() != before+1 {
+			t.Errorf("%s hit the cache: %+v", name, d)
+		}
+	}
+}
+
+func TestQuestionsAtOnceAreBoundedAndShared(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-release
+		_, _ = io.WriteString(w, `{"decision": true}`)
+	}))
+	t.Cleanup(server.Close)
+	p, _ := point(t, server, config.PolicyAuthZEN, "", func(c *config.Policy) { c.CacheTTL, c.Timeout = 0, 5*time.Second })
+	results := make(chan Decision, MaxInFlight+8)
+	// The same question eight times at once is asked once.
+	for range 8 {
+		go func() { results <- p.Decide(context.Background(), connect(testUser)) }()
+	}
+	waitFor(t, func() bool { return calls.Load() == 1 })
+	// Then MaxInFlight-1 other questions fill the slots; one more is busy at once.
+	for i := range MaxInFlight - 1 {
+		go func() { results <- p.Decide(context.Background(), connect(strings.Repeat("u", i+1))) }()
+	}
+	waitFor(t, func() bool { return calls.Load() == MaxInFlight })
+	if d := p.Decide(context.Background(), connect("one-too-many")); d.Allowed || !d.Unavailable || d.Reason != ReasonBusy {
+		t.Errorf("past the limit: %+v", d)
+	}
+	close(release)
+	for range MaxInFlight + 7 {
+		if d := <-results; !d.Allowed {
+			t.Errorf("a question asked at once: %+v", d)
+		}
+	}
+	if calls.Load() != MaxInFlight {
+		t.Errorf("%d calls", calls.Load())
+	}
+}
+
+// waitFor waits up to five seconds for done.
+func waitFor(t *testing.T, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestBrokenSettingsRefuseEverything(t *testing.T) {
+	var logs bytes.Buffer
+	p := New(&config.Policy{Broken: true, Problems: []string{"x"}}, Options{Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	for _, ask := range []Ask{connect(testUser), {SubjectType: SubjectAgent, Name: "wag:deploy", Action: ActionIssueToken}} {
+		if d := p.Decide(context.Background(), ask); d.Allowed || !d.Unavailable || d.Reason != ReasonMisconfigured {
+			t.Errorf("%+v", d)
+		}
+	}
+	if !strings.Contains(logs.String(), `"reason":"misconfigured"`) {
+		t.Errorf("log: %s", logs.String())
 	}
 }

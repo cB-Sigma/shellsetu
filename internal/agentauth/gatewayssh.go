@@ -135,14 +135,21 @@ func (g *GatewaySSHIssuer) allowed(ctx context.Context, request certs.Request) (
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	asked := mapped
-	if len(request.Principals) > 0 {
-		asked = slices.DeleteFunc(slices.Clone(mapped), func(p string) bool { return !slices.Contains(request.Principals, p) })
-	}
+	asked := AskedOf(mapped, request.Principals)
 	if len(asked) == 0 {
 		return nil, time.Time{}, errGatewayPrincipals
 	}
 	return asked, expires, nil
+}
+
+// AskedOf are the principals a request that asks for asked gets of mapped: those of mapped it asks for, or all of
+// mapped when it asks for none. Empty when it asks only for others (never to be sent as is: no principals is every
+// account, in OpenSSH).
+func AskedOf(mapped, asked []string) []string {
+	if len(asked) == 0 {
+		return slices.Clone(mapped)
+	}
+	return slices.DeleteFunc(slices.Clone(mapped), func(p string) bool { return !slices.Contains(asked, p) })
 }
 
 // errGatewayPrincipals: the request asks only for principals the mapping does not allow.

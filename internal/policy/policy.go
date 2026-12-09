@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cb-sigma/shellsetu/internal/config"
@@ -73,6 +74,10 @@ const (
 	ReasonRedirect     = "redirect"
 	ReasonOversize     = "oversize"
 	ReasonMalformed    = "malformed"
+	// ReasonBusy: MaxInFlight questions are being asked already.
+	ReasonBusy = "busy"
+	// ReasonMisconfigured: POLICY_DECISION_POINT is set but its settings cannot be used: everything is refused.
+	ReasonMisconfigured = "misconfigured"
 )
 
 // MaxAnswer bounds the decision point's answer.
@@ -115,10 +120,13 @@ type Context struct {
 	// Principals are the principals a certificate is asked for (issue_certificate only; empty: what the issuer's
 	// policy grants).
 	Principals []string `json:"principals,omitempty"`
-	// ClientKind is the kind of client a person uses (browser, cli, agent), at connect and issue_certificate.
+	// ClientKind is "agent" for a person's agent app (its token says so: oidc.Claims.Agent), at connect and
+	// issue_certificate; left out otherwise, since what a client says of itself is unverified.
 	ClientKind string `json:"client_kind,omitempty"`
 	// Personal is true for a personal connection (connect to an address the person typed).
 	Personal bool `json:"personal,omitempty"`
+	// Port is the port a session will be dialled on (connect only): the server's own, or one chosen.
+	Port int `json:"port,omitempty"`
 	// Time is when the relay asks, RFC 3339 in UTC.
 	Time string `json:"time,omitempty"`
 }
@@ -148,7 +156,22 @@ type Point struct {
 	logger   *slog.Logger
 	now      func() time.Time
 	cache    *yesCache
+	// slots bound the questions asked at once (MaxInFlight); inflight are those being asked, by their cache key, so
+	// that identical questions asked at once are asked once.
+	slots    chan struct{}
+	mu       sync.Mutex
+	inflight map[string]*flight
 }
+
+// flight is a question being asked: done is closed once decision is known.
+type flight struct {
+	done      chan struct{}
+	decision  Decision
+	requestID string
+}
+
+// MaxInFlight bounds the questions asked of the point at once: one more is refused at once (busy), never queued.
+const MaxInFlight = 64
 
 // New is the decision point cfg names (config.Policy, checked already).
 func New(cfg *config.Policy, opt Options) *Point {
@@ -158,13 +181,21 @@ func New(cfg *config.Policy, opt Options) *Point {
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
-	client := &http.Client{}
+	client := &http.Client{Transport: newTransport()}
 	if opt.Client != nil {
 		copied := *opt.Client
 		client = &copied
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Point{settings: *cfg, client: client, logger: opt.Logger, now: opt.Now, cache: newYesCache(cfg.CacheTTL)}
+	return &Point{settings: *cfg, client: client, logger: opt.Logger, now: opt.Now, cache: newYesCache(cfg.CacheTTL),
+		slots: make(chan struct{}, MaxInFlight), inflight: map[string]*flight{}}
+}
+
+// newTransport is the point's own connection pool: as many idle connections to it as questions may be asked at once.
+func newTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost, transport.MaxConnsPerHost, transport.IdleConnTimeout = MaxInFlight, MaxInFlight, 90*time.Second
+	return transport
 }
 
 // Protocol is the protocol the point speaks (config.PolicyAuthZEN or config.PolicyOPA).
@@ -190,6 +221,11 @@ type action struct {
 // Decide asks the decision point about ask, or answers from the remembered yeses, and logs the decision.
 func (p *Point) Decide(ctx context.Context, ask Ask) Decision {
 	started := p.now()
+	if p.settings.Broken {
+		decision := unavailable(ReasonMisconfigured)
+		p.log(ctx, ask, "", "", decision, started)
+		return decision
+	}
 	id, ok := p.SubjectID(ask.SubjectType, ask.Name)
 	if !ok {
 		decision := Decision{Reason: ReasonSubjectEmail}
@@ -197,6 +233,7 @@ func (p *Point) Decide(ctx context.Context, ask Ask) Decision {
 		return decision
 	}
 	request := evaluation{Subject: entity{Type: ask.SubjectType, ID: id}, Action: action{Name: ask.Action}, Resource: ask.Resource, Context: ask.Context}
+	// The question is the cache's key, without its time: a yes holds for the same question asked again within the TTL.
 	request.Context.Time = ""
 	key, _ := json.Marshal(request)
 	if p.cache.holds(string(key), started) {
@@ -204,14 +241,49 @@ func (p *Point) Decide(ctx context.Context, ask Ask) Decision {
 		p.log(ctx, ask, id, "", decision, started)
 		return decision
 	}
-	request.Context.Time = started.UTC().Format(time.RFC3339)
-	requestID := newRequestID()
-	decision := p.ask(ctx, request, requestID)
-	if decision.Allowed {
-		p.cache.remember(string(key), p.now())
-	}
+	decision, requestID := p.shared(ctx, string(key), request)
 	p.log(ctx, ask, id, requestID, decision, started)
 	return decision
+}
+
+// shared asks request once for every caller asking it (key) at the same time, and remembers a yes.
+func (p *Point) shared(ctx context.Context, key string, request evaluation) (Decision, string) {
+	p.mu.Lock()
+	if asking, ok := p.inflight[key]; ok {
+		p.mu.Unlock()
+		select {
+		case <-asking.done:
+			return asking.decision, asking.requestID
+		case <-ctx.Done():
+			return unavailable(failed(ctx)), ""
+		}
+	}
+	asking := &flight{done: make(chan struct{})}
+	p.inflight[key] = asking
+	p.mu.Unlock()
+	// Not the first caller's cancellation: the others wait on this answer too (POLICY_TIMEOUT still bounds it).
+	asking.decision, asking.requestID = p.limited(context.WithoutCancel(ctx), request)
+	if asking.decision.Allowed {
+		p.cache.remember(key, p.now())
+	}
+	p.mu.Lock()
+	delete(p.inflight, key)
+	p.mu.Unlock()
+	close(asking.done)
+	return asking.decision, asking.requestID
+}
+
+// limited asks request when fewer than MaxInFlight questions are being asked, and answers busy at once otherwise.
+func (p *Point) limited(ctx context.Context, request evaluation) (Decision, string) {
+	select {
+	case p.slots <- struct{}{}:
+	default:
+		return unavailable(ReasonBusy), ""
+	}
+	defer func() { <-p.slots }()
+	request.Context.Time = p.now().UTC().Format(time.RFC3339)
+	requestID := newRequestID()
+	return p.ask(ctx, request, requestID), requestID
 }
 
 // SubjectID is the subject ID the decision point is told for a subject of type subjectType named name: an agent's
@@ -298,19 +370,17 @@ func answerProblem(response *http.Response, requestID string) string {
 // decision reads the answer's one member that matters: AuthZEN's "decision" (required), OPA's "result" (absent:
 // undefined). Only the JSON literal true allows; false denies; anything else refuses.
 func (p *Point) decision(raw []byte) Decision {
-	var answer map[string]json.RawMessage
-	if json.Unmarshal(raw, &answer) != nil || answer == nil {
-		return unavailable(ReasonMalformed)
-	}
 	member, missing := "decision", ReasonMalformed
 	if p.settings.Protocol == config.PolicyOPA {
 		member, missing = "result", ReasonUndefined
 	}
-	value, ok := answer[member]
+	value, found, ok := memberOf(raw, member)
 	switch {
-	case !ok && missing == ReasonUndefined:
-		return Decision{Reason: ReasonUndefined}
 	case !ok:
+		return unavailable(ReasonMalformed)
+	case !found && missing == ReasonUndefined:
+		return Decision{Reason: ReasonUndefined}
+	case !found:
 		return unavailable(missing)
 	case string(value) == "true":
 		return Decision{Allowed: true, Reason: ReasonAllowed}
@@ -318,6 +388,33 @@ func (p *Point) decision(raw []byte) Decision {
 		return Decision{Reason: ReasonDenied}
 	}
 	return Decision{Reason: ReasonNotBoolean}
+}
+
+// memberOf reads raw, one JSON object and nothing after it, and answers its member name's value and whether it has
+// one. ok is false for anything else, and for an object that names the member twice (which a decoder would read as
+// either of them).
+func memberOf(raw []byte, name string) (json.RawMessage, bool, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return nil, false, false
+	}
+	var value json.RawMessage
+	found := false
+	for decoder.More() {
+		key, err := decoder.Token()
+		var member json.RawMessage
+		if err != nil || decoder.Decode(&member) != nil || (key == name && found) {
+			return nil, false, false
+		}
+		if key == name {
+			value, found = member, true
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return nil, false, false
+	}
+	_, err := decoder.Token()
+	return value, found, errors.Is(err, io.EOF)
 }
 
 // unavailable is no answer, for reason.
