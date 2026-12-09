@@ -165,11 +165,11 @@ func (a *Authority) verifiedClaims(token string) (accessClaims, error) {
 	return claims, nil
 }
 
-// current: the claims are the relay's, within their time now, for a listed resource.
+// current: the claims are the relay's, within their time now, for a resource the token's own registration lists.
 func (a *Authority) current(claims accessClaims) bool {
 	now := a.now()
 	return claims.Issuer == a.issuer && now.Before(time.Unix(claims.Expires, 0).Add(accessTokenSkew)) &&
-		!now.Add(accessTokenSkew).Before(time.Unix(claims.NotBefore, 0)) && slices.Contains(a.resources, claims.Audience)
+		!now.Add(accessTokenSkew).Before(time.Unix(claims.NotBefore, 0)) && slices.Contains(a.resources[claims.WAG[keyRegistration]], claims.Audience)
 }
 
 // signedBy checks a JWS's ES256 signature (r and s, 32 bytes each) against key.

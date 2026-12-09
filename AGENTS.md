@@ -65,6 +65,10 @@ and storage details are supporting features: they do not lead.
   (runtime `VITE_*`, and the sign-in settings the server answers at `/api/v1/config`; see docs/GUIDE.md). Add new
   variables there, to `.env.example` and to the table in docs/GUIDE.md.
 - Tests never contact the real issuer, Vault, step-ca or the access service: use the stand-ins in `internal/devauth`.
+  The one exception is the opt-in `make test-wag-issuers` (as `make test-openssh` is for OpenSSH): it starts the
+  official Vault, OpenBao and step-ca images, pinned by version and digest, in local containers in their development
+  configuration, with no real secrets, to prove the GUIDE's recipes for the agents' certificate path; `make test`
+  skips it.
 - API handlers live in `internal/http` under `/api/`, answer through `pkg/respond`, and are tested through `NewRouter`
   with `httptest`. Never register non-API routes that could shadow the React app's client routes.
 - Log with `log/slog` key/value pairs; never log secrets or full connection strings.
@@ -79,4 +83,6 @@ and storage details are supporting features: they do not lead.
 `make lint`, `make test`, `make vuln` and `make check-files` pass, and `make e2e` where Playwright and Chromium are
 available (anything that changes the interface, the client or the relay). Where Docker exists, `make test-openssh`
 passes too for any change to certificate signing (`internal/certs`): it checks the certificates against a real OpenSSH
-sshd, which `make test` skips without one.
+sshd, which `make test` skips without one. Where Docker exists, `make test-wag-issuers` passes too for any change to
+WAG or to the signing of agents' certificates (`internal/agentauth`, the agents' path in `internal/http` and
+`cmd/server`, or the GUIDE's Vault, OpenBao and step-ca recipes for agents).

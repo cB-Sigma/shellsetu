@@ -110,6 +110,8 @@ func TestTheAgentsCertificatePathIsRead(t *testing.T) {
 		"the people's mount":     {keyWAGVaultMount, "jwt/", "is VAULT_JWT_MOUNT"},
 		"the people's sign path": {keyWAGVaultSignPath, "/ssh/sign/people", "is VAULT_SSH_SIGN_PATH"},
 		"a path that climbs":     {keyWAGVaultSignPath, "ssh/../sign", "is not a path"},
+		"a dot segment":          {keyWAGVaultSignPath, "ssh/./sign/people", "no \".\" or empty segments"},
+		"an empty segment":       {keyWAGVaultMount, "jwt//agents", "is not a path"},
 		"a role that is no name": {keyWAGVaultRole, "agents role", "is not a role name"},
 	} {
 		settings := map[string]string{}
@@ -120,6 +122,10 @@ func TestTheAgentsCertificatePathIsRead(t *testing.T) {
 		if _, problems := read(settings, vault); len(problems) != 1 || !strings.Contains(problems[0], change.want) {
 			t.Errorf("%s: %v", name, problems)
 		}
+	}
+	dotted := Access{CertIssuer: IssuerVault, Vault: &Vault{JWTMount: "jwt", SSHSignPath: "ssh-agents/./sign/agents"}}
+	if _, problems := read(good, dotted); len(problems) != 1 || !strings.Contains(problems[0], "is VAULT_SSH_SIGN_PATH") {
+		t.Errorf("the people's path written with a dot: %v", problems)
 	}
 	if c, problems := read(map[string]string{keyWAGIssuerAudience: "stepca-agents"}, Access{CertIssuer: IssuerStepCA}); c == nil || len(problems) != 0 {
 		t.Errorf("step-ca: %+v %v", c, problems)

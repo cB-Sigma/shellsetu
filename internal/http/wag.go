@@ -48,9 +48,9 @@ type tokenResponse struct {
 // register adds the routes to mux.
 func (e *wagEndpoints) register(mux *http.ServeMux) {
 	mux.HandleFunc(post+config.WAGTokenPath, e.token)
-	mux.HandleFunc("GET "+agentauth.MetadataPath, e.metadata)
-	mux.HandleFunc("GET "+agentauth.JWKSPath, e.jwks)
-	mux.HandleFunc("GET "+agentauth.OpenIDConfigurationPath, e.openIDConfiguration)
+	mux.HandleFunc(methodGet+agentauth.MetadataPath, e.metadata)
+	mux.HandleFunc(methodGet+agentauth.JWKSPath, e.jwks)
+	mux.HandleFunc(methodGet+agentauth.OpenIDConfigurationPath, e.openIDConfiguration)
 }
 
 // token exchanges a Workload Authorization Grant for an access token (RFC 7523 JWT bearer, no client
@@ -97,12 +97,12 @@ func tokenForm(w http.ResponseWriter, req *http.Request) (tokenRequest, *oauthEr
 		return tokenRequest{}, &oauthError{errorInvalidRequest, "grant_type is missing"}
 	case form.Get("grant_type") != agentauth.GrantTypeJWTBearer:
 		return tokenRequest{}, &oauthError{"unsupported_grant_type", "only " + agentauth.GrantTypeJWTBearer + " is accepted"}
-	case form.Get("assertion") == "":
+	case form.Get(formAssertion) == "":
 		return tokenRequest{}, &oauthError{errorInvalidRequest, "assertion is missing"}
-	case len(form.Get("assertion")) > wag.MaxAssertionBytes:
+	case len(form.Get(formAssertion)) > wag.MaxAssertionBytes:
 		return tokenRequest{}, &oauthError{errorInvalidRequest, "assertion is too large"}
 	}
-	request := tokenRequest{assertion: form.Get("assertion"), resource: form.Get("resource")}
+	request := tokenRequest{assertion: form.Get(formAssertion), resource: form.Get("resource")}
 	if form.Has("scope") {
 		scope := form.Get("scope")
 		request.scope = &scope
@@ -263,3 +263,9 @@ func (e *wagEndpoints) jwks(w http.ResponseWriter, _ *http.Request) {
 
 // cachedPublicly is the Cache-Control of the metadata and keys: anyone may keep them for five minutes.
 const cachedPublicly = "public, max-age=300"
+
+// formAssertion is the token request's grant; methodGet starts the discovery routes' patterns.
+const (
+	formAssertion = "assertion"
+	methodGet     = "GET "
+)

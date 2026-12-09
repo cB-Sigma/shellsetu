@@ -251,9 +251,9 @@ func (l *loader) wagCertificates(access Access, problems *problemList) *WAGCerti
 	if access.CertIssuer == IssuerStepCA {
 		return certs
 	}
-	certs.VaultMount = l.path(keyWAGVaultMount, "", problems)
+	certs.VaultMount = l.cleanPath(keyWAGVaultMount, problems)
 	certs.VaultRole = l.required(keyWAGVaultRole, problems)
-	certs.VaultSignPath = l.path(keyWAGVaultSignPath, "", problems)
+	certs.VaultSignPath = l.cleanPath(keyWAGVaultSignPath, problems)
 	if certs.VaultRole != "" && !claimName.MatchString(certs.VaultRole) {
 		problems.add(keyWAGVaultRole+"=%q is not a role name", certs.VaultRole)
 	}
@@ -263,12 +263,23 @@ func (l *loader) wagCertificates(access Access, problems *problemList) *WAGCerti
 	return certs
 }
 
-// notThePeoples: the agents' JWT mount and SSH sign path are not the people's (both are normalised by l.path).
+// cleanPath reads a required Vault path as l.path does, and refuses one with "." or empty segments: it is compared
+// with the people's paths, and Vault would take "ssh/./sign/people" for "ssh/sign/people".
+func (l *loader) cleanPath(key string, problems *problemList) string {
+	value := l.path(key, "", problems)
+	if value != "" && path.Clean(value) != value {
+		problems.add("%s=%q is not a path such as ssh/sign/role: no \".\" or empty segments", key, value)
+		return ""
+	}
+	return value
+}
+
+// notThePeoples: the agents' JWT mount and SSH sign path are not the people's, compared cleaned.
 func notThePeoples(certs *WAGCertificates, people *Vault, problems *problemList) {
-	if certs.VaultMount != "" && certs.VaultMount == people.JWTMount {
+	if certs.VaultMount != "" && certs.VaultMount == path.Clean(people.JWTMount) {
 		problems.add("%s is VAULT_JWT_MOUNT: agents log in on a JWT mount of their own, which trusts the relay's keys", keyWAGVaultMount)
 	}
-	if certs.VaultSignPath != "" && certs.VaultSignPath == people.SSHSignPath {
+	if certs.VaultSignPath != "" && certs.VaultSignPath == path.Clean(people.SSHSignPath) {
 		problems.add("%s is VAULT_SSH_SIGN_PATH: agents' certificates are signed by an SSH role of their own", keyWAGVaultSignPath)
 	}
 }
@@ -293,14 +304,24 @@ func issuerAudienceProblem(w *WAG, cfg Config) string {
 // ListedResources are the resources the registrations' policies list.
 func ListedResources(registrations []json.RawMessage) []string {
 	var resources []string
+	for _, listed := range RegistrationResources(registrations) {
+		resources = append(resources, listed...)
+	}
+	return resources
+}
+
+// RegistrationResources are the resources each registration's policy lists, by its id.
+func RegistrationResources(registrations []json.RawMessage) map[string][]string {
+	resources := map[string][]string{}
 	for _, raw := range registrations {
 		var registration struct {
+			ID     string `json:"id"`
 			Policy struct {
 				Resources []string `json:"resources"`
 			} `json:"policy"`
 		}
 		_ = json.Unmarshal(raw, &registration)
-		resources = append(resources, registration.Policy.Resources...)
+		resources[registration.ID] = append(resources[registration.ID], registration.Policy.Resources...)
 	}
 	return resources
 }
