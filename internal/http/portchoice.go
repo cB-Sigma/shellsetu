@@ -376,7 +376,9 @@ type familyLookup func(ctx context.Context, network, host string) ([]netip.Addr,
 // SERVFAIL for one family and no data for the other came back as "not found" when the no-data answer arrived second,
 // and a name whose addresses could not be asked passed for one without any. Asked apart, each family says for itself
 // (every name of the search list was walked for both anyway, since none had an address); the name is not found only
-// when neither family failed for another reason.
+// when neither family failed for another reason. Not covered: Go's resolver treats REFUSED, NOTIMP, FORMERR and a
+// lame referral as non-temporary, so they do not stop the search-list walk, and a later NXDOMAIN for the bare name
+// replaces them; such a name counts as not found here as it does for dialling (GUIDE, known limit).
 func lookupKnownName(ctx context.Context, lookup familyLookup, host string) ([]netip.Addr, error) {
 	addresses, err := lookup(ctx, "ip", host)
 	if err == nil || !notFound(err) {
