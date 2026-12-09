@@ -162,3 +162,17 @@ func TestARefusalQuotesABoundedPrintableWord(t *testing.T) {
 		}
 	}
 }
+
+// The remote MCP service allows every listed server the relay lists for the agent, and never a personal connection.
+func TestAllListedAllowsListedServersOnly(t *testing.T) {
+	guard := Guard{AllListed: true}
+	if !guard.Allowed(relayclient.Target{ID: "web-1", Name: "web-1"}) {
+		t.Error("a listed server was refused")
+	}
+	if guard.Allowed(relayclient.Target{ID: relayclient.PersonalPrefix + "192.0.2.10", Name: "192.0.2.10"}) {
+		t.Error("a personal connection was allowed")
+	}
+	if (Guard{}).Allowed(relayclient.Target{ID: "web-1", Name: "web-1"}) {
+		t.Error("without AllListed nothing is allowed unless a pattern says so")
+	}
+}

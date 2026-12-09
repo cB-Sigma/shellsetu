@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // `shellsetu mcp serve` reads its settings from flags and, for those not given, the environment; what cannot be
@@ -13,9 +14,12 @@ import (
 func TestMCPServeReadsTheEnvironmentAndRefusesPlainHTTPAbroad(t *testing.T) {
 	t.Setenv("SHELLSETU_MCP_RELAY", "https://ssh.example.com")
 	t.Setenv("SHELLSETU_MCP_RESOURCE", "https://mcp.example.com/mcp")
-	t.Setenv("SHELLSETU_MCP_LISTEN", "0.0.0.0:8080")
+	t.Setenv("SHELLSETU_MCP_LISTEN", "0.0.0.0:0")
 	var errOut bytes.Buffer
-	err := run(context.Background(), []string{"mcp", "serve"}, &bytes.Buffer{}, &errOut)
+	// Bounded, and on a free port: were the refusal gone, it would serve and end here, not hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := run(ctx, []string{"mcp", "serve"}, &bytes.Buffer{}, &errOut)
 	if err == nil || !strings.Contains(err.Error(), "serves plain HTTP") {
 		t.Errorf("plain HTTP abroad, from the environment: %v", err)
 	}

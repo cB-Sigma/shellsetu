@@ -30,6 +30,11 @@ type fakeRelay struct {
 	kid     string
 	server  *httptest.Server
 	fetches atomic.Int32
+	// failing makes the key set answer 500; jwksGate, when set, holds every key set request until it is closed;
+	// targetsGate holds the server list the same way.
+	failing     atomic.Bool
+	jwksGate    chan struct{}
+	targetsGate chan struct{}
 
 	mu    sync.Mutex
 	shown []string
@@ -45,8 +50,16 @@ func newFakeRelay(t *testing.T) *fakeRelay {
 	})
 	mux.HandleFunc("GET "+relayJWKSPath, func(w http.ResponseWriter, _ *http.Request) {
 		relay.fetches.Add(1)
-		x, y := relay.key.X.FillBytes(make([]byte, 32)), relay.key.Y.FillBytes(make([]byte, 32))
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "EC", "crv": "P-256", "kid": relay.kid,
+		if relay.jwksGate != nil {
+			<-relay.jwksGate
+		}
+		if relay.failing.Load() {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		key, kid := relay.current()
+		x, y := key.X.FillBytes(make([]byte, 32)), key.Y.FillBytes(make([]byte, 32))
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "EC", "crv": "P-256", "kid": kid,
 			"x": base64.RawURLEncoding.EncodeToString(x), "y": base64.RawURLEncoding.EncodeToString(y)}}})
 	})
 	mux.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, _ *http.Request) {
@@ -56,11 +69,21 @@ func newFakeRelay(t *testing.T) *fakeRelay {
 		relay.mu.Lock()
 		relay.shown = append(relay.shown, req.Header.Get("Authorization"))
 		relay.mu.Unlock()
+		if relay.targetsGate != nil {
+			<-relay.targetsGate
+		}
 		_, _ = w.Write([]byte(`{"success":true,"targets":[{"id":"web-1","name":"web-1","host":"192.0.2.10","port":22}]}`))
 	})
 	relay.server = httptest.NewServer(mux)
 	t.Cleanup(relay.server.Close)
 	return relay
+}
+
+// current is the relay's signing key and its ID now.
+func (r *fakeRelay) current() (*ecdsa.PrivateKey, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.key, r.kid
 }
 
 // token is an access token of the relay's for resource and agent, with changes to its claims (nil removes one) and
@@ -77,11 +100,12 @@ func (r *fakeRelay) token(t *testing.T, resource, agent string, changes map[stri
 		}
 		claims[name] = value
 	}
-	head := map[string]string{"alg": "ES256", "typ": accessTokenType, "kid": r.kid}
+	key, kid := r.current()
+	head := map[string]string{"alg": "ES256", "typ": accessTokenType, "kid": kid}
 	for name, value := range header {
 		head[name] = value
 	}
-	return sign(t, r.key, head, claims)
+	return sign(t, key, head, claims)
 }
 
 func sign(t *testing.T, key *ecdsa.PrivateKey, header map[string]string, claims map[string]any) string {
@@ -97,8 +121,10 @@ func sign(t *testing.T, key *ecdsa.PrivateKey, header map[string]string, claims 
 	return input + "." + base64.RawURLEncoding.EncodeToString(append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...))
 }
 
-// world is the service in front of a fake relay.
+// world is the service in front of a fake relay, on a clock the test moves.
 type world struct {
+	service  *Service
+	clock    *clock
 	relay    *fakeRelay
 	server   *httptest.Server
 	resource string
@@ -106,9 +132,31 @@ type world struct {
 	logsMu   *sync.Mutex
 }
 
+// clock is a time a test sets.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) advance(by time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(by)
+	c.mu.Unlock()
+}
+
 func newWorld(t *testing.T, change func(*Settings)) *world {
 	t.Helper()
-	relay := newFakeRelay(t)
+	return newWorldWith(t, newFakeRelay(t), change)
+}
+
+func newWorldWith(t *testing.T, relay *fakeRelay, change func(*Settings)) *world {
+	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
 	resource := "http://" + server.Listener.Addr().String() + "/mcp"
 	settings := Settings{Relay: relay.server.URL, Resource: resource, AuthorizationServer: testIssuer, Listen: server.Listener.Addr().String()}
@@ -120,14 +168,15 @@ func newWorld(t *testing.T, change func(*Settings)) *world {
 		t.Fatal(err)
 	}
 	logs, mu := &bytes.Buffer{}, &sync.Mutex{}
-	service, err := New(settings, Options{Logger: slog.New(slog.NewTextHandler(lockedWriter{logs, mu}, nil)), Version: "test"})
+	now := &clock{now: time.Now()}
+	service, err := New(settings, Options{Logger: slog.New(slog.NewTextHandler(lockedWriter{logs, mu}, nil)), Version: "test", Now: now.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
 	server.Config.Handler = service.Handler()
 	server.Start()
 	t.Cleanup(server.Close)
-	return &world{relay: relay, server: server, resource: resource, logs: logs, logsMu: mu}
+	return &world{service: service, clock: now, relay: relay, server: server, resource: resource, logs: logs, logsMu: mu}
 }
 
 type lockedWriter struct {
@@ -180,7 +229,7 @@ func TestWithoutATokenTheServiceSaysWhereItsMetadataIs(t *testing.T) {
 
 func TestTheProtectedResourceMetadataNamesTheRelay(t *testing.T) {
 	w := newWorld(t, nil)
-	for _, path := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"} {
+	for _, path := range []string{"/.well-known/oauth-protected-resource/mcp"} {
 		response, err := http.Get(w.server.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -212,7 +261,7 @@ func TestOnlyTheRelaysTokensForThisResourceAreTaken(t *testing.T) {
 		"another agent's name": w.relay.token(t, w.resource, "deploy", map[string]any{"agent": "backup"}, nil),
 		"no registration":      w.relay.token(t, w.resource, "deploy", map[string]any{"wag": map[string]string{}}, nil),
 		"a login token":        w.relay.token(t, w.resource, "deploy", nil, map[string]string{"typ": "JWT"}),
-		"another key":          sign(t, other, map[string]string{"alg": "ES256", "typ": accessTokenType, "kid": w.relay.kid}, map[string]any{"aud": w.resource}),
+		"another key":          sign(t, other, map[string]string{"alg": "ES256", "typ": accessTokenType, "kid": "relay-key"}, map[string]any{"aud": w.resource}),
 		"tampered":             good[:len(good)-6] + "AAAAAA",
 	}
 	for name, token := range cases {
@@ -227,18 +276,36 @@ func TestOnlyTheRelaysTokensForThisResourceAreTaken(t *testing.T) {
 	}
 }
 
-func TestAResourceAtTheRootIsServed(t *testing.T) {
-	w := newWorld(t, func(s *Settings) { s.Resource = strings.TrimSuffix(s.Resource, "/mcp") })
-	if response := w.post(t, "/", w.relay.token(t, w.resource[:len(w.resource)-4], "deploy", nil, nil), nil); response.StatusCode != http.StatusOK {
-		t.Errorf("%d", response.StatusCode)
+func TestTheBareMetadataPathIsOnlyForAResourceWithoutAPath(t *testing.T) {
+	w := newWorld(t, nil)
+	if status := getStatus(t, w.server.URL+wellKnownMetadata); status != http.StatusNotFound {
+		t.Errorf("the bare path for a resource with one: %d", status)
 	}
+	root := newWorld(t, func(s *Settings) { s.Resource = strings.TrimSuffix(s.Resource, "/mcp") })
+	if status := getStatus(t, root.server.URL+wellKnownMetadata); status != http.StatusOK {
+		t.Errorf("the bare path for a resource at the root: %d", status)
+	}
+	if response := root.post(t, "/", root.relay.token(t, strings.TrimSuffix(root.resource, "/mcp"), "deploy", nil, nil), nil); response.StatusCode != http.StatusOK {
+		t.Errorf("MCP at the root: %d", response.StatusCode)
+	}
+}
+
+func getStatus(t *testing.T, address string) int {
+	t.Helper()
+	response, err := http.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	return response.StatusCode
 }
 
 func TestATokenIsNeverTakenFromTheAddressAndTheHostMustBeTheResources(t *testing.T) {
 	w := newWorld(t, nil)
 	good := w.relay.token(t, w.resource, "deploy", nil, nil)
-	if response := w.post(t, "/mcp?access_token="+good, good, nil); response.StatusCode != http.StatusBadRequest {
-		t.Errorf("a token in the query: %d", response.StatusCode)
+	if response := w.post(t, "/mcp?access_token="+good, good, nil); response.StatusCode != http.StatusBadRequest ||
+		response.Header.Get("WWW-Authenticate") != `Bearer error="invalid_request"` {
+		t.Errorf("a token in the query: %d %q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
 	}
 	req, _ := http.NewRequest(http.MethodGet, w.server.URL+"/.well-known/oauth-protected-resource", http.NoBody)
 	req.Host = "attacker.example.test"

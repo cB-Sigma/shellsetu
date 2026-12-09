@@ -45,6 +45,8 @@ type Settings struct {
 	BehindTLS       bool
 	// MaxSessions and MaxSessionsPerAgent bound the MCP sessions at once, in all and for one agent.
 	MaxSessions, MaxSessionsPerAgent int
+	// MaxCallsPerSession bounds the tool calls running at once in one session; more are refused.
+	MaxCallsPerSession int
 	// MaxBody bounds a request's body.
 	MaxBody int64
 	// IdleTimeout closes a session without requests for that long; SessionTimeout closes any session that old.
@@ -61,6 +63,7 @@ type Settings struct {
 const (
 	DefaultMaxSessions         = 64
 	DefaultMaxSessionsPerAgent = 4
+	DefaultMaxCallsPerSession  = 4
 	// DefaultMaxBody holds write_file's largest content (1 MiB) written as JSON, where each byte may take six.
 	DefaultMaxBody        = 8 << 20
 	DefaultIdleTimeout    = 10 * time.Minute
@@ -77,6 +80,9 @@ func (s Settings) WithDefaults() Settings {
 	if s.MaxSessionsPerAgent == 0 {
 		s.MaxSessionsPerAgent = DefaultMaxSessionsPerAgent
 	}
+	if s.MaxCallsPerSession == 0 {
+		s.MaxCallsPerSession = DefaultMaxCallsPerSession
+	}
 	if s.MaxBody == 0 {
 		s.MaxBody = DefaultMaxBody
 	}
@@ -89,10 +95,12 @@ func (s Settings) WithDefaults() Settings {
 	if s.ResourceName == "" {
 		s.ResourceName = defaultResourceName
 	}
+	// The relay as an origin, once: "ssh.example.com" (as SHELLSETU_SERVER often is) is https://ssh.example.com.
+	if relay, err := relayclient.ParseServer(s.Relay); err == nil {
+		s.Relay = relayclient.Origin(relay)
+	}
 	if s.AuthorizationServer == "" {
-		if relay, err := relayclient.ParseServer(s.Relay); err == nil {
-			s.AuthorizationServer = relayclient.Origin(relay)
-		}
+		s.AuthorizationServer = s.Relay
 	}
 	return s
 }
@@ -111,7 +119,7 @@ func (s Settings) Check() error {
 	if err := s.checkListen(); err != nil {
 		return err
 	}
-	if s.MaxSessions < 1 || s.MaxSessionsPerAgent < 1 || s.MaxSessionsPerAgent > s.MaxSessions || s.MaxBody < 1<<10 {
+	if s.MaxSessions < 1 || s.MaxSessionsPerAgent < 1 || s.MaxSessionsPerAgent > s.MaxSessions || s.MaxCallsPerSession < 1 || s.MaxBody < 1<<10 {
 		return errors.New("the limits must be positive, --max-sessions-per-agent at most --max-sessions, and --max-body at least 1024")
 	}
 	if s.IdleTimeout < time.Second || s.SessionTimeout < s.IdleTimeout {
@@ -128,6 +136,9 @@ func checkResource(resource string) error {
 		parsed.Fragment != "" || parsed.ForceQuery || strings.HasSuffix(parsed.Path, "/") || parsed.Host != strings.ToLower(parsed.Host) {
 		return errors.New("--resource must be this service's canonical URL, such as https://mcp.example.com/mcp: https (http only on " +
 			"loopback), lowercase host, no query, fragment or trailing slash")
+	}
+	if parsed.Path == wellKnown || strings.HasPrefix(parsed.Path, wellKnown+"/") {
+		return errors.New("--resource may not be under /.well-known/, where the service's metadata is")
 	}
 	return nil
 }
@@ -190,5 +201,8 @@ func (s Settings) metadataURL() string {
 	return parsed.Scheme + "://" + parsed.Host + s.metadataPath()
 }
 
-// wellKnownMetadata is RFC 9728's well-known path.
-const wellKnownMetadata = "/.well-known/oauth-protected-resource"
+// wellKnown and wellKnownMetadata are RFC 8615's prefix and RFC 9728's well-known path.
+const (
+	wellKnown         = "/.well-known"
+	wellKnownMetadata = wellKnown + "/oauth-protected-resource"
+)

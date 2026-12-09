@@ -42,38 +42,98 @@ const (
 // errToken is every refusal of a token: the reason stays here (the challenge says invalid_token, nothing more).
 var errToken = fmt.Errorf("%w: the access token cannot be used here", auth.ErrInvalidToken)
 
-// keySet is the relay's key set, fetched from the relay when a token names a key it does not hold (at most every
-// keyRefreshEvery), after the relay's metadata said it is the issuer the tokens name.
+// errKeysUnavailable: the relay's key set could not be read and the token names a key this service does not hold;
+// the request is answered 503, so that an agent keeps a token that may well be good.
+var errKeysUnavailable = errors.New("the relay's keys cannot be read now")
+
+// keySet is the relay's key set, fetched from the relay (after its metadata said it is the issuer the tokens name):
+// at first use, when a token names a key it does not hold (at most every keyRefreshEvery after a fetch that worked,
+// and failureBackoff after one that did not), and when the keys are older than keyMaxAge, so that a key the relay
+// dropped stops being trusted. One fetch at a time, on a context of its own; keys held keep working while the relay
+// cannot be read.
 type keySet struct {
 	relay, issuer string
 	client        *http.Client
 	now           func() time.Time
+	logger        func(error)
 
-	mu      sync.Mutex
-	keys    map[string]*ecdsa.PublicKey
-	fetched time.Time
+	mu       sync.Mutex
+	keys     map[string]*ecdsa.PublicKey
+	fetched  time.Time
+	failed   time.Time
+	inflight chan struct{}
 }
 
-// key is the key called kid, fetched again when it is not held.
+// Timings of the key set.
+const (
+	keyMaxAge      = 10 * time.Minute
+	failureBackoff = 5 * time.Second
+	fetchWait      = 10 * time.Second
+)
+
+// key is the key called kid: held, or fetched (once, for every caller waiting) when it is not held or the keys are
+// old. errToken when the relay has no such key; errKeysUnavailable when the relay cannot be asked.
 func (k *keySet) key(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
+	for {
+		key, wait, err := k.decide(kid)
+		if wait == nil {
+			return key, err
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, errKeysUnavailable
+		}
+	}
+}
+
+// decide answers from what is held, or starts a fetch (or joins the one running) and says what to wait for.
+func (k *keySet) decide(kid string) (*ecdsa.PublicKey, chan struct{}, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if key := k.keys[kid]; key != nil {
-		return key, nil
+	now := k.now()
+	held := k.keys[kid]
+	fresh := !k.fetched.IsZero() && now.Sub(k.fetched) < keyMaxAge
+	switch {
+	case held != nil && fresh:
+		return held, nil, nil
+	case k.inflight != nil:
+		return nil, k.inflight, nil
+	case !k.failed.IsZero() && now.Sub(k.failed) < failureBackoff:
+		return held, nil, unavailableUnless(held)
+	case fresh && now.Sub(k.fetched) < keyRefreshEvery:
+		return nil, nil, errToken
 	}
-	if !k.fetched.IsZero() && k.now().Sub(k.fetched) < keyRefreshEvery {
-		return nil, errToken
+	k.inflight = make(chan struct{})
+	go k.refresh(k.inflight)
+	return nil, k.inflight, nil
+}
+
+// unavailableUnless is errKeysUnavailable, unless a key is held, which keeps working.
+func unavailableUnless(held *ecdsa.PublicKey) error {
+	if held != nil {
+		return nil
 	}
-	k.fetched = k.now()
+	return errKeysUnavailable
+}
+
+// refresh fetches the key set on a context of its own and wakes those waiting on done.
+func (k *keySet) refresh(done chan struct{}) {
+	ctx, cancel := context.WithTimeout(context.Background(), fetchWait)
+	defer cancel()
 	keys, err := k.fetch(ctx)
+	k.mu.Lock()
 	if err != nil {
-		return nil, err
+		k.failed = k.now()
+	} else {
+		k.keys, k.fetched, k.failed = keys, k.now(), time.Time{}
 	}
-	k.keys = keys
-	if key := keys[kid]; key != nil {
-		return key, nil
+	k.inflight = nil
+	k.mu.Unlock()
+	close(done)
+	if err != nil && k.logger != nil {
+		k.logger(err)
 	}
-	return nil, errToken
 }
 
 // fetch reads the relay's metadata, checks that it is the issuer, and reads its ES256 keys.
@@ -116,9 +176,7 @@ func (k *keySet) fetch(ctx context.Context) (map[string]*ecdsa.PublicKey, error)
 
 // get reads route of the relay as JSON into out.
 func (k *keySet) get(ctx context.Context, route string, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(k.relay, "/")+route, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.relay+route, http.NoBody)
 	if err != nil {
 		return err
 	}

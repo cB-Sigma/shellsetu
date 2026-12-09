@@ -354,9 +354,9 @@ output, path or file content) and never a token, key or certificate.
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `agent` | string | no | the agent, `wag:<name>` |
-| `tool` | string | no | `list_servers`, `run_command`, `read_file` or `write_file` |
-| `target` | string | no | the server the call named (empty for `list_servers`) |
-| `outcome` | string | no | `ok`, `failed` (the tool answered with an error: refused by the relay or the server, a timeout) or `error` (the call itself failed) |
+| `tool` | string | no | `list_servers`, `run_command`, `read_file` or `write_file`; `unknown` for any other name a client sent |
+| `target` | string | no | the server the call named (empty for `list_servers`), at most 256 bytes |
+| `outcome` | string | no | `ok`, `failed` (the tool answered with an error: refused by the relay or the server, a timeout), `refused` (more calls at once in the session than `--max-calls-per-session`) or `error` (the call itself failed) |
 | `duration_ms` | integer | no | how long it took |
 
 ### `mcp session refused`
@@ -370,9 +370,10 @@ INFO. A new MCP session over a limit: 429.
 
 ### `the relay's keys cannot be read`
 
-WARN. A token named a key the service does not hold, and the relay's metadata or key set could not be read, or the
-metadata names another issuer than `--authorization-server`. The request is answered 500; nothing is accepted until
-the keys can be read.
+WARN. A fetch of the relay's metadata or key set failed, or the metadata names another issuer than
+`--authorization-server`. Keys the service already holds keep working; a token of a key it does not hold is answered
+503 with `Retry-After` (not 401, so the agent keeps its token), and the relay is asked again 5 s later at the
+earliest, by the next such request. Alert when it repeats: agents whose keys the service has not seen cannot work.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |

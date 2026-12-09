@@ -57,8 +57,6 @@ type Options struct {
 	AcceptNewHostKeys bool
 	// Log receives one line per call (standard error).
 	Log io.Writer
-	// ServerOptions, when set, are the MCP server's own (the remote service's session hooks); nil: the defaults.
-	ServerOptions *mcp.ServerOptions
 }
 
 // Server is the MCP server's state: the account, opened once and kept (with its certificate) across calls.
@@ -90,7 +88,7 @@ func New(options Options) *mcp.Server {
 		options.Log = io.Discard
 	}
 	s := &Server{options: options, logger: slog.New(slog.NewTextHandler(options.Log, nil))}
-	server := mcp.NewServer(&mcp.Implementation{Name: "shellsetu", Version: options.Version}, options.ServerOptions)
+	server := mcp.NewServer(&mcp.Implementation{Name: "shellsetu", Version: options.Version}, nil)
 	listing := "Lists the SSH servers the signed-in person may open through ShellSetu, with whether this MCP server allows the agent to use each (the person allows servers with --allow)."
 	if options.Guard.AllListed {
 		listing = "Lists the SSH servers this agent may use through ShellSetu: those its mapping at the relay allows."
