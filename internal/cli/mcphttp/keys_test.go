@@ -16,7 +16,7 @@ func TestARelayThatCannotBeReadIs503NotAnInvalidToken(t *testing.T) {
 	w.relay.failing.Store(true)
 	good := w.relay.token(t, w.resource, "deploy", nil, nil)
 	response := w.post(t, "/mcp", good, nil)
-	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" ||
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "5" ||
 		strings.Contains(response.Header.Get("WWW-Authenticate"), "invalid_token") {
 		t.Errorf("%d %q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
 	}
