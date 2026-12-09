@@ -160,8 +160,17 @@ decision point is asked before a token is issued, a session started or a certifi
   holds, unless `POLICY_SUBJECT=plain` is chosen, and never an e-mail address unless that is chosen too), what, on
   which server, issuer or resource, and when. Never a token, grant or key. A point that is told plain IDs, or holds
   the subject key, can tell who is who: run it with the same care as the relay's log store.
-- **Its settings fail off, not open to more.** A `POLICY_*` setting that cannot be used is a warning, and the relay
-  then runs without the point: exactly what its own rules allow, never more. Fix the warning before relying on it.
+- **Its settings fail closed.** Once `POLICY_DECISION_POINT` is set, a `POLICY_*` setting that cannot be used is an
+  ERROR, and everything the point gates is refused until it is fixed: a relay never runs without the point it was
+  told to ask.
+- **What it sees is what is dialled.** A personal connection is asked about by the address and port the relay dials,
+  written one way whatever the request spelled, and every session is asked about with its port.
+- **With Vault or OpenBao, `issue_certificate` is advisory** unless Vault is reachable only through the relay: the
+  page can sign with Vault directly (until the relay reaches Vault, or when it answers `issuer_unavailable`), and
+  anyone who can reach Vault can too. Keep Vault's signing path reachable only from the relay, and rely on `connect`,
+  which every session through the relay is asked about.
+- **Bounded.** At most 64 questions at once (one more is refused, never queued); identical questions at once are
+  asked once.
 
 ## What is not the relay's job
 

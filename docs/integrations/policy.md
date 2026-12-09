@@ -23,7 +23,11 @@ POLICY_TOKEN_FILE=/run/secrets/policy-token               # optional bearer toke
 ```
 
 or, for OPA, `POLICY_DECISION_POINT=opa:https://opa.example.com/v1/data/shellsetu/allow` (a boolean rule). It needs
-sign-in. A setting that cannot be used is a warning, and the relay then runs without the point.
+sign-in.
+
+!!! danger "It fails closed"
+    Once `POLICY_DECISION_POINT` is set, a policy setting that cannot be used is logged as an ERROR and everything the
+    point gates is refused (503) until it is fixed: the relay never runs without the point it was told to ask.
 
 ## What the point sees
 
@@ -32,7 +36,7 @@ sign-in. A setting that cannot be used is a warning, and the relay then runs wit
   "subject": {"type": "user", "id": "hmac:e3e30b4d50224a4ba14084607085d072402144212a122eb4501daddd6bbe0ee3"},
   "action": {"name": "connect"},
   "resource": {"type": "target", "id": "web-1"},
-  "context": {"client_kind": "browser", "time": "2026-12-09T10:00:00Z"}
+  "context": {"port": 22, "time": "2026-12-09T10:00:00Z"}
 }
 ```
 
@@ -41,8 +45,12 @@ AuthZEN gets it as the request body and answers `{"decision": true}`; OPA gets i
 relay user ID under `POLICY_SUBJECT_KEY`, which rule authors compute the same way:
 
 ```sh
-printf '%s' 'ada@example.com' | openssl dgst -sha256 -hmac "$(cat policy-subject-key)"
+printf 'hmac:%s\n' "$(printf '%s' 'ada@example.com' | openssl dgst -sha256 -hmac "$(cat /run/secrets/policy-subject-key)" | sed 's/^.*= //')"
 ```
+
+The key is the file's bytes (less one trailing line end), and IDs are case-sensitive, like the relay's user IDs. A
+personal connection is asked about by the address the relay dials (`addr:192.0.2.10`, whatever spelling was typed),
+and every session with the port it is dialled on (`context.port`).
 
 `POLICY_SUBJECT=plain` sends the user ID itself, but never an e-mail address unless `POLICY_SUBJECT_EMAILS=on`. The
 point is never sent a token, a grant or a key.
@@ -55,7 +63,10 @@ point is never sent a token, a grant or a key.
 - **No answer** (timeout, another status, a redirect, over 64 KiB, malformed): 503 `policy_unavailable`, or
   `temporarily_unavailable` at the token endpoint.
 
-A refused grant is never spent: the point is asked before its `jti` is recorded. Each decision is one
+A refused grant is never spent: the point is asked before its `jti` is recorded.
+
+With Vault or OpenBao the page can sign with Vault directly, so `issue_certificate` is advisory there unless Vault's
+signing path is reachable only from the relay; `connect` is the gate every session through the relay passes. Each decision is one
 `policy decision` log line ([LOGS.md](../LOGS.md)) with the `X-Request-ID` the point was sent.
 
 The full guide, with a Rego example, how the same point can stand behind your access service, and troubleshooting:

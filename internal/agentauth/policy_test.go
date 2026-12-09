@@ -2,12 +2,18 @@ package agentauth
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
 	"github.com/cB-Sigma/oauth-wag/go/wag"
 
 	"github.com/cb-sigma/shellsetu/internal/config"
@@ -89,7 +95,7 @@ func TestThePolicyIsAskedBeforeAnIDJAGIsSpent(t *testing.T) {
 	w := newPersonWorld(t, nil)
 	fake, down, point := policyPoint(t)
 	w.authority.policy = point
-	grant := w.grant(t, "u-ada", testBasicApp)
+	grant := w.grant(t, "u-ada", testBasicApp, idjag.WithScope("ssh read"))
 	fake.Deny(devauth.PolicyMatch{Action: policy.ActionIssueToken})
 	if _, err := w.authority.ExchangeForPerson(context.Background(), basicRequest(grant, testSecret)); !isRefusal(err, wag.CodeInvalidGrant, ReasonPolicyDenied) {
 		t.Fatalf("denied: %v", err)
@@ -105,7 +111,33 @@ func TestThePolicyIsAskedBeforeAnIDJAGIsSpent(t *testing.T) {
 	}
 	q := fake.Asked()[0]
 	if q.Subject.Type != policy.SubjectUserViaClient || q.Subject.ID != policy.SubjectHMAC([]byte("0123456789abcdef0123456789abcdef"), "ada") ||
-		q.Resource.ID != testResource || q.Context["client_id"] != testBasicApp || q.Context["registration"] != "corp" {
+		q.Resource.ID != testResource || q.Context["client_id"] != testBasicApp || q.Context["registration"] != "corp" ||
+		fmt.Sprint(q.Context["scopes"]) != "[ssh read]" {
 		t.Errorf("asked %+v", q)
+	}
+}
+
+func TestThePolicyIsToldTheScopesGrantedNotThoseAsserted(t *testing.T) {
+	issuer, now := newIssuer(t), time.Now()
+	registration, _ := json.Marshal(map[string]any{
+		"id": "agents", "issuer": testWIP, "jwks": issuer.JWKS(),
+		"policy": map[string]any{"claims": map[string][]string{"workspace": {"wrkspc_1"}}, "resources": []string{testResource}, "scopes": []string{"ssh"}},
+	})
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	a, err := New(&config.WAG{Issuer: testIssuer, TokenEndpoint: testIssuer + config.WAGTokenPath, TokenLifetime: 5 * time.Minute,
+		Registrations: []json.RawMessage{registration}, Agents: []config.WAGAgent{deployAgent}, RelayResources: []string{testResource},
+		SigningKey: config.RelaySigningKey{Source: config.KeySourceFile, Private: config.NewSigningKey(key)}}, Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, _, point := policyPoint(t)
+	a.policy = point
+	// The grant asserts two scopes; the registration allows one: the token, and the question, carry that one.
+	token, err := a.Exchange(context.Background(), issuer.Mint(devauth.Grant{Claims: map[string]any{"scope": "ssh admin"}}), testResource, nil)
+	if err != nil || token.Scope != "ssh" {
+		t.Fatalf("%+v %v", token, err)
+	}
+	if q := fake.Asked()[0]; fmt.Sprint(q.Context["scopes"]) != "[ssh]" {
+		t.Errorf("the policy was told the scopes %v", q.Context["scopes"])
 	}
 }

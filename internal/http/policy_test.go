@@ -2,19 +2,22 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/cb-sigma/shellsetu/internal/accessapi"
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
+	"github.com/cb-sigma/shellsetu/internal/certs"
 	"github.com/cb-sigma/shellsetu/internal/config"
 	"github.com/cb-sigma/shellsetu/internal/devauth"
 	"github.com/cb-sigma/shellsetu/internal/policy"
+	"github.com/cb-sigma/shellsetu/internal/sshaddr"
 )
 
 // testSubjectKey is the policy subject key of the router's tests.
@@ -107,7 +110,9 @@ func agentAskedAtEveryPoint(t *testing.T, w *agentWorld, fake *policyFake) strin
 	if principals := w.signedFor(t, token); len(principals) != 1 {
 		t.Fatalf("allowed certificate: %v", principals)
 	}
-	if q := fake.last(t); q.Action.Name != policy.ActionIssueCertificate || q.Resource.Type != policy.ResourceCertificateIssuer || q.Context["principals"] == nil {
+	// The agent asked for root (agentKeyBody): the policy is told the one principal it is signed for.
+	if q := fake.last(t); q.Action.Name != policy.ActionIssueCertificate || q.Resource.Type != policy.ResourceCertificateIssuer ||
+		fmt.Sprint(q.Context["principals"]) != "[agent-deploy]" {
 		t.Errorf("the certificate: %+v", q)
 	}
 	return token
@@ -178,7 +183,7 @@ func TestThePolicyIsAskedAboutAPersonSignedInThemselves(t *testing.T) {
 	}
 	hashed := policy.SubjectHMAC([]byte(testSubjectKey), "alice@example.com")
 	q := fake.last(t)
-	if q.Subject.Type != policy.SubjectUser || q.Subject.ID != hashed || q.Context["client_kind"] != "browser" || q.Resource.ID != "web-1" {
+	if q.Subject.Type != policy.SubjectUser || q.Subject.ID != hashed || q.Context["client_kind"] != nil || q.Context["port"] != float64(22) || q.Resource.ID != "web-1" {
 		t.Errorf("the ticket: %+v", q)
 	}
 	if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusOK {
@@ -207,15 +212,116 @@ func policyLines(logs string) string {
 	return strings.Join(lines, "\n")
 }
 
-func TestAPersonalConnectionIsAskedAboutAsOne(t *testing.T) {
-	r := &Relay{}
-	ask := r.connectAsk(accessapi.Person{Email: "alice@example.com"}, sessionKind{claimed: clientCLI}, personalPrefix+"192.0.2.10:22")
-	if ask.SubjectType != policy.SubjectUser || ask.Name != "alice@example.com" || !ask.Context.Personal || ask.Context.ClientKind != "cli" ||
-		ask.Resource.ID != personalPrefix+"192.0.2.10:22" {
-		t.Errorf("%+v", ask)
+// TestAPersonalConnectionIsAskedAboutAsItIsDialled: every spelling of an address is asked about as the one address
+// and port the relay dials, so a no for one spelling is a no for all; and what is dialled is what was asked about.
+func TestAPersonalConnectionIsAskedAboutAsItIsDialled(t *testing.T) {
+	s, dials := personalSignedIn(t, signedInOptions{}, testNetworks)
+	fake := newPolicyFake(t, config.PolicyAuthZEN)
+	s.access.Policy = fake.point
+	spellings := map[string]string{
+		"addr:192.0.2.10": "addr:192.0.2.10", "addr:::ffff:192.0.2.10": "addr:192.0.2.10", "addr:::FFFF:c000:20a": "addr:192.0.2.10",
+		"addr:2001:0DB8:0:0::1": "addr:2001:db8::1", "addr:[2001:0db8::1]:2222": "addr:[2001:db8::1]:2222", "addr:[2001:db8::1]:2222": "addr:[2001:db8::1]:2222",
 	}
-	listed := r.connectAsk(accessapi.Person{Email: "alice@example.com"}, sessionKind{credential: true}, "web-1")
-	if listed.Context.Personal || listed.Context.ClientKind != "agent" {
-		t.Errorf("the agent app on a listed server: %+v", listed)
+	for _, asked := range []string{"addr:192.0.2.10", "addr:2001:db8::1", "addr:[2001:db8::1]:2222"} {
+		fake.Deny(devauth.PolicyMatch{Resource: asked})
+	}
+	for spelling, want := range spellings {
+		if status, body := s.ticketAnswer(spelling); status != http.StatusForbidden || body["code"] != codePolicyDenied {
+			t.Errorf("%s, denied as %s: %d %v", spelling, want, status, body)
+		}
+		if q := fake.last(t); q.Resource.ID != want || q.Context["personal"] != true {
+			t.Errorf("%s was asked about as %+v", spelling, q)
+		}
+	}
+	fake.Allow()
+	for spelling := range spellings {
+		before := len(dials.all())
+		socket, _, err := s.dial(url.QueryEscape(spelling), s.ticket(spelling))
+		if err != nil {
+			t.Fatalf("%s: %v", spelling, err)
+		}
+		q := fake.last(t)
+		dialled := waitForDial(t, dials, before)
+		_ = socket.CloseNow()
+		endpoint := netip.AddrPortFrom(netip.MustParseAddr(dialled.Host), uint16(dialled.port()))
+		if q.Resource.ID != personalPrefix+sshaddr.PersonalText(endpoint) || q.Context["port"] != float64(dialled.port()) {
+			t.Errorf("%s: asked about %s on port %v, dialled %s", spelling, q.Resource.ID, q.Context["port"], endpoint)
+		}
+	}
+}
+
+// waitForDial waits for dials to record more than before, and answers the last.
+func waitForDial(t *testing.T, dials *dialLog, before int) Target {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(dials.all()) == before && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	all := dials.all()
+	if len(all) == before {
+		t.Fatal("nothing was dialled")
+	}
+	return all[len(all)-1]
+}
+
+func TestThePolicyIsToldOnlyPrincipalsTheIssuerSignsExactly(t *testing.T) {
+	fake := newPolicyFake(t, config.PolicyAuthZEN)
+	w := startAgentWorld(t, agentWorldOptions{settings: agentSettings, policy: fake.point})
+	w.access.Verifier = personNamed{user: "alice@example.com"}
+	// The local CA signs exactly what is asked: told so; asked for none, it signs what its policy grants: not told.
+	for asked, want := range map[string]string{"someone": "[someone]", "": "<nil>"} {
+		body := personKeyBody(t)
+		if asked != "" {
+			body["principals"] = []string{asked}
+		}
+		if status, answer := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", body); status != http.StatusOK {
+			t.Fatalf("asked %q: %d %v", asked, status, answer)
+		}
+		if got := fmt.Sprint(fake.last(t).Context["principals"]); got != want {
+			t.Errorf("asked %q: told %s", asked, got)
+		}
+	}
+	// Vault, OpenBao and step-ca sign what their role grants: never told what was asked.
+	r := &Relay{}
+	if got := r.signedPrincipals(t.Context(), "vault", certs.Request{Principals: []string{"root"}}); got != nil {
+		t.Errorf("vault: %v", got)
+	}
+}
+
+func TestARefusedCertificateDoesNotUseUpThePersonsSignings(t *testing.T) {
+	fake := newPolicyFake(t, config.PolicyAuthZEN)
+	w := startAgentWorld(t, agentWorldOptions{settings: agentSettings, policy: fake.point})
+	w.access.Verifier = personNamed{user: "alice@example.com"}
+	fake.Deny(devauth.PolicyMatch{Action: policy.ActionIssueCertificate})
+	for range signingsPerWindow + 2 {
+		if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusForbidden {
+			t.Fatalf("refused: %d %v", status, body)
+		}
+	}
+	fake.Allow()
+	if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusOK {
+		t.Errorf("after the refusals: %d %v", status, body)
+	}
+}
+
+func TestBrokenPolicySettingsRefuseEverythingWith503(t *testing.T) {
+	broken := policy.New(&config.Policy{Protocol: config.PolicyAuthZEN, Broken: true, Problems: []string{"POLICY_TIMEOUT"}}, policy.Options{})
+	w := startAgentWorld(t, agentWorldOptions{settings: agentSettings, policy: broken})
+	grant := w.issuer.Mint(devauth.Grant{Claims: map[string]any{"agent_id": "agent-1"}})
+	form := url.Values{"grant_type": {agentauth.GrantTypeJWTBearer}, "resource": {testResource}, "assertion": {grant}}
+	response, err := http.PostForm(w.server.URL+config.WAGTokenPath, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
+		t.Errorf("the token endpoint: %d %q", response.StatusCode, response.Header.Get("Retry-After"))
+	}
+	w.access.Verifier = personNamed{user: "alice@example.com"}
+	if status, body := w.call(t, http.MethodPost, relayPath+"/tickets", "a-person's-token", map[string]string{"target": "web-1"}); status != http.StatusServiceUnavailable || body["code"] != codePolicyUnavailable {
+		t.Errorf("a ticket: %d %v", status, body)
+	}
+	if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusServiceUnavailable || body["code"] != codePolicyUnavailable {
+		t.Errorf("a certificate: %d %v", status, body)
 	}
 }

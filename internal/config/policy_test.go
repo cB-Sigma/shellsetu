@@ -68,7 +68,7 @@ func TestThePolicySettingsAreRead(t *testing.T) {
 	}
 }
 
-func TestBadPolicySettingsLeaveItOff(t *testing.T) {
+func TestBadPolicySettingsFailClosed(t *testing.T) {
 	short := policySecretFile(t, strings.Repeat("k", MinPolicySubjectKey-1), 0o600)
 	shared := policySecretFile(t, strings.Repeat("k", MinPolicySubjectKey), 0o640)
 	cases := map[string]struct {
@@ -93,11 +93,15 @@ func TestBadPolicySettingsLeaveItOff(t *testing.T) {
 		"another subject":         {map[string]string{keyPolicySubject: "email"}, "is not hmac or plain"},
 		"e-mails of another word": {map[string]string{keyPolicySubject: "plain", keyPolicySubjectEmails: "yes"}, "is not on or off"},
 		"no sign-in":              {map[string]string{testIssuer: ""}, "needs sign-in"},
+		"the evaluation endpoint": {map[string]string{keyPolicyPoint: "authzen:https://pdp.example.com/access/v1/evaluation"}, "names the evaluation endpoint"},
+		"the endpoint, with /":    {map[string]string{keyPolicyPoint: "authzen:https://pdp.example.com/tenant/access/v1/evaluation/"}, "names the evaluation endpoint"},
+		"a short key and a line":  {map[string]string{keyPolicySubjectKey: "file:" + policySecretFile(t, strings.Repeat("k", MinPolicySubjectKey-1)+"\n", 0o600)}, "less than 32 bytes"},
 	}
 	for name, c := range cases {
 		cfg, warnings := Load(policyEnv(t, c.extra))
 		joined := strings.Join(warnings, "\n")
-		if cfg.Policy != nil || !strings.Contains(joined, c.want) || !strings.Contains(joined, policyOff) {
+		if p := cfg.Policy; p == nil || !p.Broken || len(p.Problems) == 0 || p.SubjectKey != nil || p.Token != "" ||
+			!strings.Contains(joined, c.want) || !strings.Contains(joined, policyBroken) {
 			t.Errorf("%s: %+v %q", name, cfg.Policy, warnings)
 		}
 	}
@@ -111,5 +115,22 @@ func TestPolicySettingsThatDoNothingAreWarnedAbout(t *testing.T) {
 	cfg, warnings = Load(policyEnv(t, map[string]string{keyPolicySubject: "plain"}))
 	if cfg.Policy == nil || cfg.Policy.SubjectKey != nil || !strings.Contains(strings.Join(warnings, "\n"), "does nothing with POLICY_SUBJECT=plain") {
 		t.Errorf("a key with plain: %+v %q", cfg.Policy, warnings)
+	}
+}
+
+func TestTheSubjectKeyIsTheFilesBytes(t *testing.T) {
+	binary := string([]byte{0, 1, 2, 0xff, 0xfe, ' ', '\t'}) + strings.Repeat("b", MinPolicySubjectKey)
+	for contents, want := range map[string]string{
+		strings.Repeat("k", MinPolicySubjectKey) + "\n":         strings.Repeat("k", MinPolicySubjectKey),
+		strings.Repeat("k", MinPolicySubjectKey) + "\r\n":       strings.Repeat("k", MinPolicySubjectKey),
+		strings.Repeat("k", MinPolicySubjectKey) + "\n\n":       strings.Repeat("k", MinPolicySubjectKey) + "\n",
+		"  " + strings.Repeat("k", MinPolicySubjectKey) + " \t": "  " + strings.Repeat("k", MinPolicySubjectKey) + " \t",
+		binary:        binary,
+		binary + "\n": binary,
+	} {
+		cfg, warnings := Load(policyEnv(t, map[string]string{keyPolicySubjectKey: "file:" + policySecretFile(t, contents, 0o400)}))
+		if cfg.Policy == nil || cfg.Policy.Broken || string(cfg.Policy.SubjectKey) != want {
+			t.Errorf("%q: %q %q", contents, cfg.Policy.SubjectKey, warnings)
+		}
 	}
 }

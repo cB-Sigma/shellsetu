@@ -16,8 +16,8 @@ import (
 // of the external policy, and in docs/LOGS.md's decision line.
 func TestEveryPolicyReasonIsInTheTroubleshooting(t *testing.T) {
 	section := guideSection(t, "Troubleshooting the external policy")
-	reasons := namedStrings(t, repoRoot+"/internal/policy", regexp.MustCompile(`^Reason(Denied|Undefined|NotBoolean|SubjectEmail|Timeout|Unreachable|Status|Redirect|Oversize|Malformed)$`))
-	if len(reasons) != 10 {
+	reasons := namedStrings(t, repoRoot+"/internal/policy", regexp.MustCompile(`^Reason(Denied|Undefined|NotBoolean|SubjectEmail|Timeout|Unreachable|Status|Redirect|Oversize|Malformed|Busy|Misconfigured)$`))
+	if len(reasons) != 12 {
 		t.Fatalf("found %d reasons: is the scan looking at the code?", len(reasons))
 	}
 	logs, err := os.ReadFile(docPath)
@@ -67,7 +67,7 @@ func TestTheGUIDEsPolicySettingsAreWhatTheRelayTakes(t *testing.T) {
 		t.Fatalf("the example question is not JSON: %v", err)
 	}
 	if sent.Subject.Type != policy.SubjectUser || sent.Subject.ID != policy.SubjectHMAC([]byte("0123456789abcdef0123456789abcdef"), "ada@example.com") ||
-		sent.Action.Name != policy.ActionConnect || sent.Resource.Type != policy.ResourceTarget || sent.Context["time"] == nil {
+		sent.Action.Name != policy.ActionConnect || sent.Resource.Type != policy.ResourceTarget || sent.Context["time"] == nil || sent.Context["port"] != float64(22) {
 		t.Errorf("the example question: %+v", sent)
 	}
 }

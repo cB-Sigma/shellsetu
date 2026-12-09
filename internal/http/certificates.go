@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,7 +146,12 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	request, ok := r.certificateRequest(w, req, who, claims, asked)
-	if !ok || !r.policyAllows(w, req, r.certificateAsk(who, kind, service.Name(), asked.principals)) {
+	if !ok {
+		return
+	}
+	if !r.policyAllows(w, req, r.certificateAsk(req.Context(), who, kind, service.Name(), request)) {
+		// Nothing was signed: a refusal does not use up the person's signings.
+		r.access.signings.release(who.Email, now)
 		return
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), signingWait)
@@ -290,6 +296,16 @@ func (l *signingLimit) allow(user string, now time.Time) bool {
 	}
 	l.recent[user] = append(kept, now)
 	return true
+}
+
+// release takes back the signing counted for user at at: one the external policy then refused, which signed nothing.
+func (l *signingLimit) release(user string, at time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	times := l.recent[user]
+	if i := slices.Index(times, at); i >= 0 {
+		l.recent[user] = slices.Delete(times, i, i+1)
+	}
 }
 
 func (l *signingLimit) forgetStaleLocked(now time.Time) {
