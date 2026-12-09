@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,6 +21,8 @@ const (
 	rcodeNXDomain = 3
 	// rcodeNoData answers no error and no address: the name exists, without an address of that family.
 	rcodeNoData = -1
+	// rcodeDrop answers nothing at all: the query times out.
+	rcodeDrop = -2
 )
 
 // fakeDNS is a DNS server on loopback that answers A with 192.0.2.10 and AAAA with 2001:db8::10 for any name, or with
@@ -39,6 +43,9 @@ func fakeDNS(t *testing.T, aCode, aaaaCode int, lateFamily ...uint16) string {
 				return
 			}
 			answer := dnsAnswer(buffer[:n], aCode, aaaaCode)
+			if answer == nil {
+				continue
+			}
 			if len(lateFamily) > 0 && queryType(buffer[:n]) == lateFamily[0] {
 				go func() {
 					time.Sleep(50 * time.Millisecond)
@@ -75,6 +82,9 @@ func dnsAnswer(q []byte, aCode, aaaaCode int) []byte {
 	case 28:
 		code, data = aaaaCode, netip.MustParseAddr("2001:db8::10").AsSlice()
 	}
+	if code == rcodeDrop {
+		return nil
+	}
 	if code != 0 {
 		data = nil
 	}
@@ -104,12 +114,15 @@ func TestAPartialDNSAnswerIsNoAnswer(t *testing.T) {
 		"A SERVFAIL, AAAA no data":      {rcodeServFail, rcodeNoData, http.StatusServiceUnavailable},
 		"A answered, AAAA no data":      {0, rcodeNoData, http.StatusOK},
 		"the name does not exist":       {rcodeNXDomain, rcodeNXDomain, http.StatusOK},
+		"A NXDOMAIN, AAAA SERVFAIL":     {rcodeNXDomain, rcodeServFail, http.StatusServiceUnavailable},
+		"A answered, AAAA times out":    {0, rcodeDrop, http.StatusServiceUnavailable},
+		"A times out, AAAA no data":     {rcodeDrop, rcodeNoData, http.StatusServiceUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := fakeDNS(t, c.a, c.aaaa)
 			relay := NewRelay(newLogger(&lockedBuffer{}), []Target{{Name: "a", Host: "2001:db8::10"}, {Name: "b", Host: "tenant-b.example.com", Port: 2202}}, 4, nil)
 			relay.ownAddresses = func() []netip.Addr { return nil }
-			relay.knownWait = time.Second
+			relay.knownWait = 300 * time.Millisecond
 			relay.knownNet = strictResolverDialling(func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var dialer net.Dialer
 				return dialer.DialContext(ctx, "udp", server)
@@ -185,3 +198,59 @@ func TestManySlowNamesAreBoundedInAll(t *testing.T) {
 		t.Errorf("took %v", took)
 	}
 }
+
+// fakeLookup answers each network ("ip", "ip4", "ip6") as answers says, counting the lookups.
+type fakeLookup struct {
+	answers map[string]fakeAnswer
+	asked   []string
+	mu      sync.Mutex
+}
+
+type fakeAnswer struct {
+	addresses []netip.Addr
+	err       error
+}
+
+func (f *fakeLookup) lookup(_ context.Context, network, _ string) ([]netip.Addr, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, network)
+	answer := f.answers[network]
+	return answer.addresses, answer.err
+}
+
+// TestAKnownNameIsLookedUpAsDiallingWould: one combined lookup, as dialling does, is taken as it is when it finds
+// addresses or fails (a name of the hosts file with one family; the first name of the search list with an address,
+// whatever a later one would answer), and asked again family by family only when it says "not found", where a hidden
+// failure of one family turns it into an error.
+func TestAKnownNameIsLookedUpAsDiallingWould(t *testing.T) {
+	v4 := []netip.Addr{netip.MustParseAddr("192.0.2.10")}
+	notFound := &net.DNSError{Err: "no such host", Name: "b", IsNotFound: true}
+	servFail := &net.DNSError{Err: "server misbehaving", Name: "b", IsTemporary: true}
+	noSuitable := &net.AddrError{Err: errNoSuitableAddress, Addr: "b"}
+	cases := map[string]struct {
+		answers map[string]fakeAnswer
+		want    []netip.Addr
+		failed  bool
+		asked   string
+	}{
+		"an IPv4-only name (hosts file, or a search-list name)": {map[string]fakeAnswer{"ip": {v4, nil}}, v4, false, "ip"},
+		"a failure":                             {map[string]fakeAnswer{"ip": {nil, servFail}}, nil, true, "ip"},
+		"not found, and so for each family":     {map[string]fakeAnswer{"ip": {nil, notFound}, "ip4": {nil, notFound}, "ip6": {nil, notFound}}, nil, false, "ip,ip4,ip6"},
+		"not found, a family's hidden SERVFAIL": {map[string]fakeAnswer{"ip": {nil, notFound}, "ip4": {nil, servFail}, "ip6": {nil, notFound}}, nil, true, "ip,ip4,ip6"},
+		"not found, the other family's":         {map[string]fakeAnswer{"ip": {nil, notFound}, "ip4": {nil, notFound}, "ip6": {nil, servFail}}, nil, true, "ip,ip4,ip6"},
+		"not found, no suitable address":        {map[string]fakeAnswer{"ip": {nil, notFound}, "ip4": {nil, notFound}, "ip6": {nil, noSuitable}}, nil, false, "ip,ip4,ip6"},
+	}
+	for name, c := range cases {
+		f := &fakeLookup{answers: c.answers}
+		got, err := lookupKnownName(context.Background(), f.lookup, "b")
+		asked := append([]string(nil), f.asked...)
+		slices.Sort(asked)
+		if (err != nil && !notFoundErr(err)) != c.failed || !slices.Equal(got, c.want) || strings.Join(asked, ",") != c.asked {
+			t.Errorf("%s: %v %v, asked %v", name, got, err, f.asked)
+		}
+	}
+}
+
+// notFoundErr is notFound, under a name the table above does not shadow.
+func notFoundErr(err error) bool { return notFound(err) }

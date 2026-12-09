@@ -457,7 +457,9 @@ func (s *Server) session(channel ssh.Channel, requests <-chan *ssh.Request, conn
 		term:       "xterm",
 		size:       &pty.Winsize{Cols: 80, Rows: 24},
 		done:       make(chan struct{}),
+		ended:      make(chan struct{}),
 	}
+	defer close(state.ended)
 	defer state.closeTerminal()
 	for {
 		select {
@@ -484,8 +486,10 @@ type sessionState struct {
 	// terminal is the pty's controlling side once a shell runs in one.
 	terminal *os.File
 	started  bool
-	// done is closed when what was started has ended.
-	done chan struct{}
+	// done is closed when what was started has ended; ended when the channel has (its client closed it or went
+	// away, or the server closed).
+	done  chan struct{}
+	ended chan struct{}
 }
 
 func (st *sessionState) closeTerminal() {
@@ -575,7 +579,7 @@ func (st *sessionState) subsystem(request *ssh.Request) {
 	}
 	var channel io.ReadWriteCloser = st.channel
 	if hold := st.server.opts.SFTPHold; hold != "" {
-		channel = heldChannel{Channel: st.channel, hold: hold}
+		channel = heldChannel{Channel: st.channel, hold: hold, ended: st.ended}
 	}
 	server, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(st.server.Root))
 	if err != nil {
@@ -591,10 +595,12 @@ func (st *sessionState) subsystem(request *ssh.Request) {
 	}()
 }
 
-// heldChannel is an SFTP channel that is not read while the hold file exists (Options.SFTPHold).
+// heldChannel is an SFTP channel that is not read while the hold file exists (Options.SFTPHold), until the channel
+// ends.
 type heldChannel struct {
 	ssh.Channel
-	hold string
+	hold  string
+	ended <-chan struct{}
 }
 
 // holdPoll is how often a held channel looks whether its hold file is gone.
@@ -605,7 +611,12 @@ func (h heldChannel) Read(data []byte) (int, error) {
 		if _, err := os.Stat(h.hold); err != nil {
 			return h.Channel.Read(data)
 		}
-		time.Sleep(holdPoll)
+		select {
+		case <-h.ended:
+			// The client closed the channel or went away, or the server closed: no more to read, held or not.
+			return 0, io.EOF
+		case <-time.After(holdPoll):
+		}
 	}
 }
 

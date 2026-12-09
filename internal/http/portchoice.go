@@ -362,43 +362,58 @@ func (r *Relay) knownResolver() Resolver {
 		resolver = strictSystemResolver
 	}
 	return func(ctx context.Context, host string) ([]netip.Addr, error) {
-		return lookupEachFamily(ctx, resolver, host)
+		return lookupKnownName(ctx, resolver.LookupNetIP, host)
 	}
 }
 
-// lookupEachFamily resolves host's IPv4 and IPv6 addresses in two lookups of their own, at once, and answers them
-// together: an error when either family failed for a reason other than having no such name or no address of that
-// family; "not found" only when neither has an address. One "ip" lookup cannot be read this way: Go's resolver
-// answers it with the error of whichever family's answer came last, so a SERVFAIL for one family and no data for
-// the other came back as "not found" when the no-data answer arrived second, and a known server whose addresses
-// could not be asked passed for one without any.
-func lookupEachFamily(ctx context.Context, resolver *net.Resolver, host string) ([]netip.Addr, error) {
+// familyLookup resolves host for network ("ip", "ip4" or "ip6"): net.Resolver.LookupNetIP, or a test's.
+type familyLookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
+
+// lookupKnownName resolves a known server's name: one lookup of both families, as the system's own (it walks the
+// search list as far as the first name with an address, and the hosts file, exactly as dialling would), and only when
+// that answers "not found" a lookup of each family apart. "Not found" is the one answer of a combined lookup that
+// cannot be taken as it is: Go's resolver answers it with the error of whichever family's answer came last, so a
+// SERVFAIL for one family and no data for the other came back as "not found" when the no-data answer arrived second,
+// and a name whose addresses could not be asked passed for one without any. Asked apart, each family says for itself
+// (every name of the search list was walked for both anyway, since none had an address); the name is not found only
+// when neither family failed for another reason.
+func lookupKnownName(ctx context.Context, lookup familyLookup, host string) ([]netip.Addr, error) {
+	addresses, err := lookup(ctx, "ip", host)
+	if err == nil || !notFound(err) {
+		return addresses, err
+	}
 	type answer struct {
 		addresses []netip.Addr
 		err       error
 	}
 	six := make(chan answer, 1)
 	go func() {
-		addresses, err := resolver.LookupNetIP(ctx, "ip6", host)
-		six <- answer{addresses, err}
+		found, err := lookup(ctx, "ip6", host)
+		six <- answer{found, err}
 	}()
-	four, err := resolver.LookupNetIP(ctx, "ip4", host)
+	four, fourErr := lookup(ctx, "ip4", host)
 	v6 := <-six
 	switch {
-	case err != nil && !notFound(err):
-		return nil, err
+	case fourErr != nil && !notFound(fourErr):
+		return nil, fourErr
 	case v6.err != nil && !notFound(v6.err):
 		return nil, v6.err
-	case err != nil && v6.err != nil:
+	case len(four)+len(v6.addresses) == 0:
 		return nil, err
 	}
 	return append(four, v6.addresses...), nil
 }
 
-// notFound: err says the name, or an address of the family asked for, does not exist.
+// errNoSuitableAddress is the text of the *net.AddrError a lookup of one family answers for a name the hosts file
+// gives only addresses of the other family: that family has no data, as with DNS's NODATA.
+const errNoSuitableAddress = "no suitable address found"
+
+// notFound: err says the name, or an address of the family asked for, does not exist (DNS's NXDOMAIN or NODATA, or a
+// hosts file entry of the other family only).
 func notFound(err error) bool {
 	var dns *net.DNSError
-	return errors.As(err, &dns) && dns.IsNotFound
+	var addr *net.AddrError
+	return errors.As(err, &dns) && dns.IsNotFound || errors.As(err, &addr) && addr.Err == errNoSuitableAddress
 }
 
 // hostKey is how a host is spelled for comparing: an IP address unmapped and without a zone, a name in lower case

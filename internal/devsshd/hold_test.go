@@ -1,6 +1,8 @@
 package devsshd
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,4 +83,33 @@ func sftpClient(t *testing.T, server *Server) *sftp.Client {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// TestAHeldReadEndsWithItsChannel: a read held by the hold file returns once the channel has ended (its client
+// closed it or went away, or the server closed), instead of waiting for the hold forever.
+func TestAHeldReadEndsWithItsChannel(t *testing.T) {
+	hold := filepath.Join(t.TempDir(), "hold")
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	read := make(chan error, 1)
+	go func() {
+		_, err := heldChannel{hold: hold, ended: ended}.Read(make([]byte, 1))
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		t.Fatalf("a held read returned while the channel lived: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(ended)
+	select {
+	case err := <-read:
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("%v, want EOF", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a held read outlived its channel")
+	}
 }
