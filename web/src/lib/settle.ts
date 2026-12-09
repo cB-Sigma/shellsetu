@@ -4,5 +4,5 @@
  * is called at once, as an async function's body is.
  */
 export function settle<T>(run: () => T | PromiseLike<T>): Promise<T> {
-	return new Promise<T>(resolve => resolve(run()));
+	return new Promise<T>(resolve => resolve(run())); // NOSONAR: not Promise.resolve(run()), which would throw at once instead of rejecting
 }
