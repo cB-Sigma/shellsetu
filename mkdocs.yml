@@ -123,7 +123,7 @@ nav:
   - Terminal & AI agents:
       - Command-line client: terminal-and-agents/cli.md
       - AI agents (MCP): terminal-and-agents/ai-agents.md
-      - AI agents with WAG (Claude): terminal-and-agents/wag.md
+      - AI agents with WAG: terminal-and-agents/wag.md
   - Bring your own system:
       - Write an access service: byo/access-service.md
       - Receive webhooks: byo/webhook-receiver.md

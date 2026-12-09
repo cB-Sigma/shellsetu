@@ -6,10 +6,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,10 +130,37 @@ func TestTheWorkedExampleIsWhatTheRelayAndTheServiceTake(t *testing.T) {
 	if err := service.WithDefaults().Check(); err != nil {
 		t.Errorf("the service's command line: %v", err)
 	}
+	checkTenantPins(t, codeBlocks(section, "json")[0])
+	hosts := blockWith(t, codeBlocks(section, "sh"), "shellsetu ssh")
+	if !strings.Contains(hosts, "known_hosts/") || !strings.Contains(hosts, service.KnownHostsFile) {
+		t.Errorf("the example does not make the known hosts file %s the service reads", service.KnownHostsFile)
+	}
 	exchange := blockWith(t, codeBlocks(section, "sh"), "oauth")
 	for _, want := range []string{cfg.WAG.TokenEndpoint, agentauth.GrantTypeJWTBearer, "resource=" + resource, `"name":"run_command"`} {
 		if !strings.Contains(exchange, want) {
 			t.Errorf("the token request and tool call do not say %q", want)
+		}
+	}
+}
+
+// checkTenantPins: every registration of the example pins its customer's tenant.
+func checkTenantPins(t *testing.T, file string) {
+	t.Helper()
+	var wag struct {
+		Registrations []struct {
+			ID     string `json:"id"`
+			Tenant struct {
+				Claim string `json:"claim"`
+				Value string `json:"value"`
+			} `json:"tenant"`
+		} `json:"registrations"`
+	}
+	if err := json.Unmarshal([]byte(file), &wag); err != nil {
+		t.Fatal(err)
+	}
+	for _, registration := range wag.Registrations {
+		if registration.Tenant.Claim != "tenant" || registration.Tenant.Value == "" {
+			t.Errorf("registration %q pins no tenant", registration.ID)
 		}
 	}
 }
@@ -215,9 +244,57 @@ func TestEveryWAGRefusalIsInTheTroubleshooting(t *testing.T) {
 			t.Errorf("the troubleshooting does not explain `%s`", code)
 		}
 	}
-	for _, message := range wagLogLines(t) {
+	checkServiceStatuses(t, section)
+	for _, message := range append(wagLogLines(t), "sign-in refused: the name is reserved for agents") {
 		if !strings.Contains(section, "`"+message+"`") {
 			t.Errorf("the troubleshooting does not explain the log line %q", message)
+		}
+	}
+}
+
+// sdkStatuses are the statuses the MCP SDK answers for the service: no or a bad token, another agent's session, a
+// session that ended.
+var sdkStatuses = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
+
+// statusNames are the net/http names the service's own code answers with.
+var statusNames = map[string]int{"StatusBadRequest": http.StatusBadRequest, "StatusMisdirectedRequest": http.StatusMisdirectedRequest,
+	"StatusTooManyRequests": http.StatusTooManyRequests, "StatusServiceUnavailable": http.StatusServiceUnavailable}
+
+// httpStatus is the name of a net/http status other than 200 that node names (http.StatusXxx).
+func httpStatus(node ast.Node) (string, bool) {
+	selector, ok := node.(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	pkg, ok := selector.X.(*ast.Ident)
+	name := selector.Sel.Name
+	return name, ok && pkg.Name == "http" && strings.HasPrefix(name, "Status") && name != "StatusOK"
+}
+
+// checkServiceStatuses: every status the remote MCP service answers a request with has a row in the troubleshooting.
+func checkServiceStatuses(t *testing.T, section string) {
+	t.Helper()
+	statuses := append([]int{}, sdkStatuses...)
+	packages, err := parser.ParseDir(token.NewFileSet(), repoRoot+"/internal/cli/mcphttp", func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range packages {
+		ast.Inspect(pkg, func(node ast.Node) bool {
+			if name, ok := httpStatus(node); ok {
+				status, known := statusNames[name]
+				if !known {
+					t.Errorf("the service answers %s, which this test does not know", name)
+				}
+				statuses = append(statuses, status)
+			}
+			return true
+		})
+	}
+	service := section[strings.Index(section, "**The MCP service:**"):]
+	for _, status := range statuses {
+		if !strings.Contains(service, "\n| "+strconv.Itoa(status)+" |") {
+			t.Errorf("the MCP service's table has no row for %d", status)
 		}
 	}
 }

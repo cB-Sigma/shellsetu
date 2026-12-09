@@ -319,6 +319,11 @@ many in a minute (429) are not logged.
 | `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`, `agent_not_mapped` (a good grant that matches no agent of `WAG_CONFIG`, or several: the administrator must map it); `request_invalid` for a request refused before its grant was looked at (not a form, a query string, a parameter repeated or missing, another grant type, a grant too large); `internal` when it is none of them |
 | `actor` | string | no | who must act to fix it: `platform` (the agent's), `administrator` (this relay's), or empty |
 | `cause` | string | no | detail for the operator; never the grant |
+| `registration` | string | no | *(`agent_not_mapped` only)* the registration whose grant it was |
+| `agent_id` | string | no | *(`agent_not_mapped` only)* the grant's `agent_id`: what an entry of `agents` matches |
+| `sub` | string | no | *(`agent_not_mapped` only)* the grant's subject |
+| `workspace` | string | no | *(`agent_not_mapped` only)* the grant's workspace, when it names one |
+| `tenant` | string | no | *(`agent_not_mapped` only)* the grant's tenant (the platform's customer) |
 
 ### `a WAG was accepted but no access token could be signed`
 

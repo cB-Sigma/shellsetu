@@ -1687,7 +1687,7 @@ encrypted SSH. It offers the same four tools as `shellsetu mcp`, with the same l
 the relay's own agents only:
 
 ```sh
-shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
+shellsetu mcp serve --http 0.0.0.0:443 --relay https://ssh.example.com \
   --resource https://mcp.example.com/mcp --tls-cert /tls/cert.pem --tls-key /tls/key.pem \
   --known-hosts /etc/shellsetu/known_hosts.json
 ```
@@ -1696,7 +1696,7 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
 | --- | --- | --- | --- |
 | `--http` | `SHELLSETU_MCP_LISTEN` | required | the address to listen on |
 | `--relay` | `SHELLSETU_MCP_RELAY`, else `SHELLSETU_SERVER` | required | where the service reaches the relay (an internal address is fine; `ssh.example.com` is read as `https://ssh.example.com`) |
-| `--resource` | `SHELLSETU_MCP_RESOURCE` | required | the service's canonical URL (https, lowercase host, no query, fragment or trailing slash, not under `/.well-known/`); MCP is served at its path. It must be in `WAG_RELAY_RESOURCES` and in the registrations' `resources` |
+| `--resource` | `SHELLSETU_MCP_RESOURCE` | required | the service's canonical URL: https on the default port (both Claude platforms need it; http only on loopback, for development), lowercase host, no query, fragment or trailing slash, not under `/.well-known/`; MCP is served at its path. It must be in `WAG_RELAY_RESOURCES` and in the registrations' `resources` |
 | `--authorization-server` | `SHELLSETU_MCP_AUTHORIZATION_SERVER` | the relay's origin | the relay's issuer identifier, `https://PUBLIC_HOST`; the relay's metadata must name it |
 | `--name` | `SHELLSETU_MCP_NAME` | `ShellSetu` | `resource_name` in the metadata |
 | `--tls-cert`, `--tls-key` | `SHELLSETU_MCP_TLS_CERT`, `SHELLSETU_MCP_TLS_KEY` | none | serve TLS with this certificate and key (PEM) |
@@ -1708,7 +1708,7 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
 | `--idle-timeout` | `SHELLSETU_MCP_IDLE_TIMEOUT` | `10m` | close a session without requests for this long |
 | `--session-timeout` | `SHELLSETU_MCP_SESSION_TIMEOUT` | `1h` | close any session this old |
 | `--read-only` | `SHELLSETU_MCP_READ_ONLY` | `false` | refuse `write_file`, and `run_command` but for a few read-only commands (as `shellsetu mcp --read-only`) |
-| `--known-hosts` | `SHELLSETU_MCP_KNOWN_HOSTS` | none | a known hosts file of shellsetu's whose host keys are trusted; read once, never written |
+| `--known-hosts` | `SHELLSETU_MCP_KNOWN_HOSTS` | none | a known hosts file of shellsetu's whose host keys are trusted; read once, never written. A file that is not there is refused at startup ([A worked example](#a-worked-example) shows how to make one) |
 | `--accept-new-host-keys` | `SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS` | `false` | trust a server's host key the first time an agent meets it (in memory only) |
 
 A flag given wins over its environment variable.
@@ -1797,8 +1797,10 @@ identity tokens come from one issuer shared by every Claude Tag organization, `h
 1. **In `WAG_CONFIG`**, add a registration with `"profile": "claude_tag"` and the tenant pin
    `{"claim": "tenant", "value": "org_…"}` (the console's **Tenant ID for tokens**); the profile sets the issuer,
    keys, lifetime and the subject check itself. Its policy lists the resource; map each agent by its `agent_id`, which
-   the console does not show: it is in the relay's `WAG refused` line (`agent_not_mapped`) the first time the agent
-   calls, or in the token Anthropic's documentation shows how to decode.
+   the console does not show: it is in the relay's `WAG refused` line (`reason=agent_not_mapped`, with `agent_id`,
+   `sub`, `workspace` and `tenant`) the first time the agent calls, or in the token Anthropic's documentation shows
+   how to decode. An agent belongs to one Slack channel: deleting and recreating the channel makes a new agent with a
+   new ID, which you map again.
 2. **On the relay**, put the resource in `WAG_RELAY_RESOURCES`.
 3. **In the Claude Tag admin settings** (Federated agent access, **Authorization servers**), connect the relay:
    **Token endpoint** `https://ssh.example.com/api/v1/oauth/token`, **Issuer URL** `https://ssh.example.com` (the
@@ -1893,7 +1895,20 @@ On each server the agents reach, trust the CA and create the agents' accounts (`
 for people ([Prepare your servers](getting-started/prepare-your-servers.md)): `curl
 https://ssh.example.com/api/v1/certificates/ca` prints the CA's public key for `TrustedUserCAKeys`.
 
-The MCP service, on its own host:
+The servers' host keys the MCP service trusts: as an administrator, open each server once with the command-line
+client, check each new host key's fingerprint as it is shown, and accept it. The client keeps them in one file per
+relay (kept even when the login itself is then refused), which the service reads:
+
+```sh
+export SHELLSETU_CONFIG_DIR=$(mktemp -d)
+shellsetu login --server https://ssh.example.com
+shellsetu ssh web-1 -- true
+shellsetu ssh web-2 -- true
+cp "$SHELLSETU_CONFIG_DIR"/known_hosts/*.json /etc/shellsetu/known_hosts.json   # then onto the MCP service's host
+```
+
+The MCP service, on its own host (on port 443, or behind a port mapping or proxy that serves it there: both
+platforms call the resource on the default port):
 
 ```sh
 shellsetu mcp serve --http 0.0.0.0:443 --relay https://ssh.example.com \
@@ -1943,6 +1958,7 @@ Every refusal names its reason in the relay's or the service's log; the agent se
 | `a WAG was accepted but no access token could be signed` | the signing key or key service failed; read `cause` |
 | `remote MCP service serving` | nothing: check the resource and authorization server it names |
 | `mcp tool call` | `outcome` `failed`: the tool's answer (the relay or the server refused; a timeout); `refused`: over `--max-concurrent-calls`; `error`: the call itself failed |
+| `sign-in refused: the name is reserved for agents` | a person's token whose sign-in name reads as `wag:…` (403 `user_name_reserved`): someone tried to pass for an agent, or the user claim can hold such names; look into it |
 | `mcp session refused` | over `--max-sessions` (`max_sessions`) or `--max-sessions-per-agent` (`max_sessions_per_agent`): close sessions or raise the limit |
 | `the relay's keys cannot be read` | the service cannot read the relay's metadata or keys, or the metadata names another issuer than `--authorization-server`: check `--relay`, the network and `PUBLIC_HOST` |
 
