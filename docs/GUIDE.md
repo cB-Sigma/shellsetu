@@ -1976,7 +1976,7 @@ Every refusal names its reason in the relay's or the service's log; the agent se
 | `invalid_grant` | 400 | the grant was refused: the `reason` says why (below) |
 | `invalid_target` | 400 | no `resource`, one given twice, one that is not an absolute https URI, or one the registration does not list |
 | `invalid_scope` | 400 | a scope the policy does not allow |
-| `temporarily_unavailable` | 503, or 429 | an issuer's keys or the replay store cannot be reached, the signing key is not ready; 429 with `Retry-After`: over `WAG_TOKEN_REQUESTS_PER_MINUTE` |
+| `temporarily_unavailable` | 503, or 429 | 503 with `Retry-After: 1`: an issuer's keys or the replay store cannot be reached, the signing key is not ready (the key set at `/.well-known/jwks.json` answers 503 with `Retry-After: 1` then too); 429 with `Retry-After`: over `WAG_TOKEN_REQUESTS_PER_MINUTE` |
 | `server_error` | 500 | a fault of the relay's; read the log |
 | `invalid_client`, `access_denied` | 401, 400 | ID-JAG only: see [Troubleshooting ID-JAG](#troubleshooting-id-jag) |
 
@@ -2031,7 +2031,7 @@ Every refusal names its reason in the relay's or the service's log; the agent se
 | 404 | an MCP session that ended (idle or session timeout): the client starts a new one |
 | 421 | a `Host` that is not the resource's: a proxy in front must pass it on |
 | 429 | over `--max-sessions` or `--max-sessions-per-agent`, with `Retry-After` |
-| 503 | the relay's keys cannot be read and the token's key is not held, with `Retry-After` |
+| 503 | the relay's keys cannot be read and the token's key is not held, with `Retry-After: 5`: the service asks the relay again 5 s later at the earliest, so an earlier retry would only meet the same 503 |
 
 ### Agents acting for a person (ID-JAG)
 
@@ -2090,7 +2090,7 @@ clients' secret hashes:
   `openssl rand -base64 48 | tee client-secret.txt | shellsetu hash-secret`. A hash of your own making is taken
   within bounds only: memory 19 MiB (`m=19456`) to 64 MiB (`m=65536`), 2 to 4 passes (`t`), 1 to 4 lanes (`p`).
   The relay checks at most one secret per CPU at once; a request beyond that is refused at once with 503
-  `temporarily_unavailable` (`client_auth_busy`), never queued, and the client tries again. A secret for an unknown
+  `temporarily_unavailable` (`client_auth_busy`) and `Retry-After: 1`, never queued, and the client tries again. A secret for an unknown
   client is checked all the same, against the costliest configured parameters, so that the time taken does not tell
   which clients exist.
 - **`cimd`** (optional): oauth-wag's Client ID Metadata Document settings, to take clients identified by an https URL
@@ -2256,7 +2256,7 @@ policy does not name). Those of ID-JAG:
 | `client_auth_method` | a secret in the form (`client_secret_post`), two methods at once, an `Authorization` that is not Basic, or Basic for a `private_key_jwt` client |
 | `client_unknown` | a client `IDJAG_CONFIG` does not list (for a URL: no `cimd` settings) |
 | `client_secret_invalid` | the wrong secret |
-| `client_auth_busy` | 503 `temporarily_unavailable`: as many client secrets as the relay checks at once (one per CPU) are being checked; the client tries again shortly |
+| `client_auth_busy` | 503 `temporarily_unavailable` with `Retry-After: 1`: as many client secrets as the relay checks at once (one per CPU) are being checked; the client tries again a second later |
 | `client_mismatch` | the authenticated client is not the grant's `client_id` |
 | `client_not_allowed` | the registration's policy does not allow this client |
 | `actor_token_unsupported`, `dpop_unsupported` | an `actor_token` or a DPoP proof, which the relay does not take |

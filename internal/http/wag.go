@@ -60,7 +60,7 @@ func (e *wagEndpoints) token(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set(headerCacheControl, noStore)
 	w.Header().Set("Pragma", "no-cache")
 	if !e.limit.allow(limitKey(clientAddress(req, e.trusted)), time.Now()) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(signingWindow.Seconds())))
+		w.Header().Set(headerRetryAfter, strconv.Itoa(int(signingWindow.Seconds())))
 		respond.JSON(w, http.StatusTooManyRequests, oauthError{agentauth.ErrorTemporarilyUnavailable, "too many token requests from this network; try again in a minute"})
 		return
 	}
@@ -193,6 +193,9 @@ func writeWAGRefusal(w http.ResponseWriter, err error, challenge string) {
 	if challenge != "" && status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", challenge)
 	}
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set(headerRetryAfter, retryShortly)
+	}
 	respond.JSON(w, status, oauthError{refusal.Code, refusal.ErrorDescription()})
 }
 
@@ -301,6 +304,7 @@ func (e *wagEndpoints) openIDConfiguration(w http.ResponseWriter, _ *http.Reques
 func (e *wagEndpoints) jwks(w http.ResponseWriter, _ *http.Request) {
 	keys, ok := e.authority.JWKS()
 	if !ok {
+		w.Header().Set(headerRetryAfter, retryShortly)
 		respond.JSON(w, http.StatusServiceUnavailable, oauthError{agentauth.ErrorTemporarilyUnavailable, "the signing key is not ready"})
 		return
 	}
@@ -315,4 +319,12 @@ const cachedPublicly = "public, max-age=300"
 const (
 	formAssertion = "assertion"
 	methodGet     = "GET "
+)
+
+// headerRetryAfter and retryShortly: every 503 of the token endpoint and the key set says to try again in a second
+// (a key or replay store that cannot be reached, the signing key not ready, client secret checks all busy), so that
+// a well-behaved client backs off instead of asking in a loop.
+const (
+	headerRetryAfter = "Retry-After"
+	retryShortly     = "1"
 )

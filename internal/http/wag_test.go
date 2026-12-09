@@ -340,6 +340,8 @@ func TestAWAGRefusalsStatusFollowsItsCode(t *testing.T) {
 		{errors.New("unexpected"), http.StatusInternalServerError, "server_error"},
 		{&wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal}, http.StatusInternalServerError, "server_error"},
 		{&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonKeysUnavailable}, http.StatusServiceUnavailable, "temporarily_unavailable"},
+		{&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: agentauth.ReasonClientAuthBusy, HTTPStatus: http.StatusServiceUnavailable},
+			http.StatusServiceUnavailable, "temporarily_unavailable"},
 		{&wag.Error{Code: "invalid_grant", Reason: wag.ReasonExpired}, http.StatusBadRequest, "invalid_grant"},
 	} {
 		recorder := httptest.NewRecorder()
@@ -348,6 +350,10 @@ func TestAWAGRefusalsStatusFollowsItsCode(t *testing.T) {
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 		if recorder.Code != c.status || body["error"] != c.code {
 			t.Errorf("%v: %d %v, want %d %s", c.err, recorder.Code, body, c.status, c.code)
+		}
+		// A 503 says to try again in a second; nothing else carries Retry-After.
+		if retry := recorder.Header().Get("Retry-After"); (c.status == http.StatusServiceUnavailable) != (retry == "1") {
+			t.Errorf("%v: Retry-After %q", c.err, retry)
 		}
 	}
 }
@@ -603,6 +609,11 @@ func TestAKeyServiceKeyIsWaitedFor(t *testing.T) {
 	checkRefused(t, w, "before the key is read", wagForm(issuer.Mint(devauth.Grant{})), http.StatusServiceUnavailable, "temporarily_unavailable")
 	if status, _ := w.getJSON(t, agentauth.JWKSPath); status != http.StatusServiceUnavailable {
 		t.Errorf("key set before the key is read: %d", status)
+	}
+	if response, err := http.Get(w.server.URL + agentauth.JWKSPath); err != nil || response.Header.Get("Retry-After") != "1" {
+		t.Errorf("key set before the key is read: Retry-After %v", err)
+	} else {
+		response.Body.Close()
 	}
 	close(service.ready)
 	// The signer retries every 30 s; a second relay start reads it at once.
