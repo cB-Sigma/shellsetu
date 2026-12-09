@@ -520,10 +520,17 @@ module.exports = {
 			const toRelay = sent.filter(entry => first(entry).includes(base) && secret(entry));
 			assert(toRelay.length === 0, `a secret went to the relay: ${first(toRelay[0] ?? "")}`);
 			// Vault tokens travel in a header, sign-in tokens in the login's body: neither is ever part of an address.
-			const logins = sent.filter(entry => first(entry) === `POST ${vault}/v1/auth/jwt/login`).length;
-			const revocations = sent.filter(entry => first(entry) === `POST ${vault}/v1/auth/token/revoke-self`).length;
-			const total = await counts();
-			assert(revocations + elsewhere.revoked === total.revoked && logins + elsewhere.logins === total.logins, `the page logged in ${logins} times and revoked ${revocations} (the second browser ${JSON.stringify(elsewhere)}); Vault saw ${JSON.stringify(total)}`);
+			const logins = () => sent.filter(entry => first(entry) === `POST ${vault}/v1/auth/jwt/login`).length;
+			const revocations = () => sent.filter(entry => first(entry) === `POST ${vault}/v1/auth/token/revoke-self`).length;
+			// An operation still finishing when this check starts revokes its login a moment later, between counting the
+			// page's requests and asking Vault: count both again until they agree, or the time runs out.
+			let total = await counts();
+			const agree = () => revocations() + elsewhere.revoked === total.revoked && logins() + elsewhere.logins === total.logins;
+			await until("the page's Vault requests and Vault's counts to agree", async () => {
+				total = await counts();
+				return agree();
+			}).catch(() => undefined);
+			assert(agree(), `the page logged in ${logins()} times and revoked ${revocations()} (the second browser ${JSON.stringify(elsewhere)}); Vault saw ${JSON.stringify(total)}`);
 			return `${carrying.length} writes to Vault carried a secret`;
 		});
 
