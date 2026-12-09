@@ -55,6 +55,28 @@ jobs:
       - name: No binary files
         run: make check-files
 
+  openssh:
+    name: Certificates against OpenSSH
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: The local CA's certificates in ssh-keygen and sshd (Docker)
+        run: make test-openssh
+
+  wag-issuers:
+    name: WAG agents' path against Vault, OpenBao and step-ca
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: The GUIDE's recipes on the real issuers (Docker, pinned images)
+        run: make test-wag-issuers
+
   vuln:
     name: Vulnerabilities
     runs-on: ubuntu-latest

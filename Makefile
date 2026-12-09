@@ -1,4 +1,4 @@
-.PHONY: run test lint vuln check-files build docker web web-dev wasm devsshd e2e cli test-openssh
+.PHONY: run test lint vuln check-files build docker web web-dev wasm devsshd e2e cli test-openssh test-wag-issuers
 
 # Shown in the About dialog: by the page, and by the SSH client as webssh.version
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -21,6 +21,13 @@ test-openssh:
 	docker run --rm -v "$(CURDIR)":/src -v "$$(go env GOMODCACHE)":/go/pkg/mod -e GOPROXY=off -w /src $(GO_IMAGE) sh -c '\
 		apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-server openssh-client >/dev/null && \
 		mkdir -p /run/sshd && go test -count=1 -run TestRealOpenSSH -v ./internal/certs/'
+
+# The agents' certificate path (WAG) against the real Vault, OpenBao and step-ca (internal/http/wagissuers_real_test.go),
+# each set up exactly as docs/GUIDE.md says: the relay runs in the test, the issuers in containers on the host's network
+# (official images pinned by version and digest in the test, from IMAGE_MIRROR), removed afterwards. Needs Docker.
+IMAGE_MIRROR ?= docker.io
+test-wag-issuers:
+	SHELLSETU_REAL_ISSUERS=1 IMAGE_MIRROR=$(IMAGE_MIRROR) go test -count=1 -run 'TestRealWAGIssuers|TestTheGUIDEsIssuerRecipes' -v ./internal/http/
 
 # wasmstagecheck: the Docker image's wasm stage copies only some paths (Dockerfile, and docker/Dockerfile where it exists), so the SSH client must not
 # need a package of this module outside them.
