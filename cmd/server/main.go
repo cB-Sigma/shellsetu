@@ -90,6 +90,7 @@ func run(ctx context.Context, environ []string, out io.Writer, onListen func(net
 	deps.TrustedProxies = cfg.Access.TrustedProxies
 	agentPolicy(logger, cfg, deps.Access)
 	deps.WAG = newWAG(ctx, logger, cfg.WAG)
+	agentCertificates(logger, cfg, deps.WAG, deps.Access)
 	if cfg.Personal.Mode == config.PersonalRestricted {
 		deps.PersonalNetworks = cfg.Personal.Networks
 		logger.Info("personal connections are on: people may connect to addresses that are not listed servers",

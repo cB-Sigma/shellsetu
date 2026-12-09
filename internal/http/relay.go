@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/cb-sigma/shellsetu/internal/accessapi"
+	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/assist"
 	"github.com/cb-sigma/shellsetu/internal/privacy"
 	"github.com/cb-sigma/shellsetu/internal/sshaddr"
@@ -58,6 +59,9 @@ type Dialer func(ctx context.Context, target Target) (net.Conn, error)
 // the SSH session is encrypted between the browser and the server, so the relay never sees keys or content. Before
 // it copies, both sides must show that they speak SSH (sshgate.go), so that no port becomes a tunnel to anything else.
 type Relay struct {
+	// wag verifies the relay's own access tokens, which agents with a Workload Authorization Grant present
+	// (internal/agentauth); nil without WAG.
+	wag         *agentauth.Authority
 	logger      *slog.Logger
 	targets     map[string]Target
 	ordered     []Target
@@ -178,11 +182,14 @@ func (r *Relay) listTargets(w http.ResponseWriter, req *http.Request) {
 	targets := r.ordered
 	if r.access != nil {
 		who, ok := r.person(w, req)
-		if !ok {
+		if !ok || !r.relayAgentNeedsNoDirectory(w, who) {
 			return
 		}
 		if targets, ok = r.targetsFor(w, req, who); !ok {
 			return
+		}
+		if who.Agent != "" {
+			targets = r.relayAgentListed(who, targets)
 		}
 	}
 	body := TargetsBody{Success: true, Targets: make([]TargetBody, 0, len(targets))}

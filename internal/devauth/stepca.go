@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -35,6 +36,8 @@ type StepCA struct {
 	// Issuer verifies the one-time tokens; Audience is the provisioner's client ID.
 	Issuer   *Issuer
 	Audience string
+	// Verify, when set, verifies a token in Issuer's place (a provisioner that trusts the relay's own key).
+	Verify func(token string) (map[string]any, bool)
 	// CA signs the SSH certificates; Principal is their principal when the request names none.
 	CA        ssh.Signer
 	Principal string
@@ -49,6 +52,15 @@ type StepCA struct {
 	signed int
 	reused int
 	issued []SignedCertificate
+	// tokenClaims are the claims of every token admitted, oldest first (TokenClaims).
+	tokenClaims []map[string]any
+}
+
+// TokenClaims are the claims of every one-time token admitted, oldest first.
+func (s *StepCA) TokenClaims() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.tokenClaims)
 }
 
 // stepRootSeed makes the root key, so the root and its fingerprint are the same every time.
@@ -201,7 +213,11 @@ func (s *StepCA) sign(w http.ResponseWriter, req *http.Request) {
 
 // admit checks the one-time token as the OIDC provisioner does, and spends it: a second use is refused.
 func (s *StepCA) admit(token string) (int, string) {
-	claims, ok := s.Issuer.Verify(token)
+	verify := s.Issuer.Verify
+	if s.Verify != nil {
+		verify = s.Verify
+	}
+	claims, ok := verify(token)
 	if !ok || claims["aud"] != s.Audience {
 		return http.StatusUnauthorized, "invalid token"
 	}
@@ -217,6 +233,7 @@ func (s *StepCA) admit(token string) (int, string) {
 		return http.StatusUnauthorized, "token already used"
 	}
 	s.used[reuseKey] = true
+	s.tokenClaims = append(s.tokenClaims, claims)
 	return 0, ""
 }
 

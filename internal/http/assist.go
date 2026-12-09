@@ -160,7 +160,7 @@ func (r *Relay) askAssist(w http.ResponseWriter, req *http.Request) {
 	who := r.assistClient(req)
 	if r.access != nil {
 		var ok bool
-		if who, ok = r.person(w, req); !ok {
+		if who, ok = r.person(w, req); !ok || r.refuseRelayAgent(w, who, "AI suggestions") {
 			return
 		}
 	}

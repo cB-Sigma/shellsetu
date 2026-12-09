@@ -73,6 +73,10 @@ type Person struct {
 	// Principal is the person's stable ID at the issuer (oidc.Claims.Principal: "oid" at Entra ID, else "sub"), which
 	// agent limits are kept per and agent records name. Never sent to the access service.
 	Principal string `json:"-"`
+	// Agent is the name of an agent of the relay's that presented one of its access tokens (internal/agentauth):
+	// then Email is "wag:<name>", which no person's sign-in name is. Empty for a person, and for an agent app's
+	// token. Never sent to the access service.
+	Agent string `json:"-"`
 }
 
 // Target is a server a person may open a session to.

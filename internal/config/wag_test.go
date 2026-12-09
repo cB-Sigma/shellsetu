@@ -70,7 +70,7 @@ func signingKeyFile(t *testing.T, curve elliptic.Curve, mode os.FileMode) string
 func wagEnv(t *testing.T, extra map[string]string) func(string) string {
 	t.Helper()
 	settings := map[string]string{
-		keyWAGAccess: "on", keyWAGConfig: wagConfigFile(t, testRegistration(t)),
+		keyWAGAccess: "on", keyWAGConfig: wagConfigFile(t, testRegistration(t)), keyAgentAccess: "on", keyAgentTargets: "web-*",
 		keyRelaySigningKey: "file:" + signingKeyFile(t, elliptic.P256(), 0o600),
 	}
 	for k, v := range extra {

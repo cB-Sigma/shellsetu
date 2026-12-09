@@ -43,6 +43,11 @@ type WAG struct {
 	TokenRequestsPerMinute int
 	// SigningKey is the key the relay signs its access tokens with (RELAY_SIGNING_KEY).
 	SigningKey RelaySigningKey
+	// Agents map grants to the relay's agents (WAG_CONFIG's "agents"): a grant that matches none gets no token.
+	Agents []WAGAgent
+	// Certificates is how agents' certificates are signed by Vault, OpenBao or step-ca (WAG_ISSUER_AUDIENCE,
+	// WAG_VAULT_*); nil with the relay's own CA or without certificates.
+	Certificates *WAGCertificates
 }
 
 // RelaySigningKey is the relay's own ES256 (P-256) key: a file read once and held in memory, or a key that stays in a
@@ -101,7 +106,8 @@ const (
 )
 
 // wagKeys are the settings that mean nothing without WAG_ACCESS=on.
-var wagKeys = []string{keyWAGConfig, keyWAGReplayRedis, keyWAGTokenLifetime, keyWAGTokenRequests, keyRelaySigningKey}
+var wagKeys = []string{keyWAGConfig, keyWAGReplayRedis, keyWAGTokenLifetime, keyWAGTokenRequests, keyRelaySigningKey,
+	keyWAGIssuerAudience, keyWAGVaultMount, keyWAGVaultRole, keyWAGVaultSignPath}
 
 // wag reads the WAG_* settings for cfg, whose sign-in and PUBLIC_HOST are read already.
 func (l *loader) wag(cfg Config) *WAG {
@@ -118,9 +124,10 @@ func (l *loader) wag(cfg Config) *WAG {
 		TokenLifetime:          l.wagLifetime(problems),
 		TokenRequestsPerMinute: l.wagTokenRequests(problems),
 		SigningKey:             l.relaySigningKey(problems),
+		Certificates:           l.wagCertificates(cfg.Access, problems),
 	}
-	if cfg.PublicHost != "" {
-		w.Registrations, w.RegistrationNames = l.wagRegistrations(w, problems)
+	if cfg.PublicHost != "" && cfg.Agents != nil {
+		w.Registrations, w.RegistrationNames, w.Agents = l.wagRegistrations(w, cfg, problems)
 	}
 	if len(problems.found) > 0 {
 		for _, problem := range problems.found {
@@ -156,6 +163,9 @@ func (l *loader) wagNeeds(cfg Config, problems *problemList) {
 	}
 	if cfg.PublicHost == "" {
 		problems.add("%s=on needs PUBLIC_HOST: it is the relay's issuer identifier (https://PUBLIC_HOST)", keyWAGAccess)
+	}
+	if cfg.Agents == nil {
+		problems.add("%s=on needs %s=on: agents with a grant are held to the agent policy", keyWAGAccess, keyAgentAccess)
 	}
 	replicas := l.relayReplicas(problems)
 	if replicas > 1 && l.text(keyWAGReplayRedis) == "" {
@@ -261,35 +271,40 @@ func readSigningKey(path string, problems *problemList) *SigningKey {
 	return &SigningKey{key: key}
 }
 
-// wagRegistrationsMember is WAG_CONFIG's one member.
+// wagRegistrationsMember is WAG_CONFIG's one required member.
 const wagRegistrationsMember = "registrations"
 
 // wagFile is WAG_CONFIG's shape: the trusted issuers, nothing else (the relay sets the issuer and audiences itself).
 type wagFile struct {
 	Registrations []json.RawMessage `json:"registrations"`
+	Agents        []json.RawMessage `json:"agents"`
 }
 
 // wagRegistrations reads WAG_CONFIG and has oauth-wag check it as the relay will use it. It fetches nothing: key
 // sets are read when the first grant arrives.
-func (l *loader) wagRegistrations(w *WAG, problems *problemList) ([]json.RawMessage, []string) {
+func (l *loader) wagRegistrations(w *WAG, cfg Config, problems *problemList) ([]json.RawMessage, []string, []WAGAgent) {
 	path := l.text(keyWAGConfig)
 	if path == "" {
 		problems.add("%s is not set: it names the JSON file of trusted grant issuers", keyWAGConfig)
-		return nil, nil
+		return nil, nil, nil
 	}
 	file, problem := readWAGFile(path)
 	if problem == "" {
 		problem = resourcesListed(file.Registrations)
 	}
+	var agents []WAGAgent
+	if problem == "" {
+		agents, problem = wagAgents(file.Agents, file.Registrations, cfg)
+	}
 	if problem != "" {
 		problems.add("%s=%s %s", keyWAGConfig, path, problem)
-		return nil, nil
+		return nil, nil, nil
 	}
 	if _, err := wagconfig.New(VerifierJSON(w), file.Registrations, wagconfig.Options{Replay: replay.NewMemory(1)}); err != nil {
 		problems.add("%s=%s is refused: %v", keyWAGConfig, path, err)
-		return nil, nil
+		return nil, nil, nil
 	}
-	return file.Registrations, registrationNames(file.Registrations)
+	return file.Registrations, registrationNames(file.Registrations), agents
 }
 
 // readWAGFile reads and decodes WAG_CONFIG: one JSON object with a non-empty "registrations" list and nothing else
@@ -299,8 +314,8 @@ func readWAGFile(path string) (wagFile, string) {
 	if problem != "" {
 		return wagFile{}, problem
 	}
-	const shape = "is not one JSON object with only \"registrations\""
-	if !singleMembers(contents) {
+	const shape = "is not one JSON object with only \"registrations\" and \"agents\""
+	if !exactMembers(contents, wagMembers) {
 		return wagFile{}, shape
 	}
 	decoder := json.NewDecoder(bytes.NewReader(contents))
@@ -336,30 +351,6 @@ func readRegularFile(path string, limit int64) ([]byte, string) {
 		return nil, fmt.Sprintf("is not a regular file of at most %d bytes", limit)
 	}
 	return contents, ""
-}
-
-// singleMembers reports whether contents starts with a JSON object whose only member is "registrations", spelled
-// exactly so and once. Go's decoder matches member names whatever their case and quietly takes the last of two, so
-// {"registrations": [A], "REGISTRATIONS": [B]} would otherwise mean B.
-func singleMembers(contents []byte) bool {
-	decoder := json.NewDecoder(bytes.NewReader(contents))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return false
-	}
-	seen := map[string]bool{}
-	for decoder.More() {
-		token, err := decoder.Token()
-		name, ok := token.(string)
-		if err != nil || !ok || name != wagRegistrationsMember || seen[name] {
-			return false
-		}
-		seen[name] = true
-		var skipped json.RawMessage
-		if decoder.Decode(&skipped) != nil {
-			return false
-		}
-	}
-	return true
 }
 
 // resourcesListed says which registration's policy lists no resources; empty when every one does. Without such a

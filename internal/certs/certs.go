@@ -55,6 +55,19 @@ type Request struct {
 	EmailVerified bool
 	// Claims answers for the token's other claims (LOCAL_CA_REQUIRED_CLAIM); nil answers no.
 	Claims ClaimSet
+	// Agent, when set, is an agent of the relay's (a Workload Authorization Grant's, internal/agentauth) asking on the
+	// agents' path: IDToken is then empty, and the agents' issuer signs for Agent.Principal only.
+	Agent *Agent
+}
+
+// Agent is an agent of the relay's, as its mapping says: its name, the one principal its certificates carry, and
+// what its grant said (for the issuer's login token and the log).
+type Agent struct {
+	Name         string
+	Principal    string
+	Registration string
+	Workspace    string
+	AgentID      string
 }
 
 // ClaimSet is what a verified token says beyond its user (oidc.Claims).

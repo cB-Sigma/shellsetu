@@ -50,6 +50,7 @@ func (e *wagEndpoints) register(mux *http.ServeMux) {
 	mux.HandleFunc(post+config.WAGTokenPath, e.token)
 	mux.HandleFunc("GET "+agentauth.MetadataPath, e.metadata)
 	mux.HandleFunc("GET "+agentauth.JWKSPath, e.jwks)
+	mux.HandleFunc("GET "+agentauth.OpenIDConfigurationPath, e.openIDConfiguration)
 }
 
 // token exchanges a Workload Authorization Grant for an access token (RFC 7523 JWT bearer, no client
@@ -241,6 +242,12 @@ func limitKey(address string) string {
 func (e *wagEndpoints) metadata(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set(headerCacheControl, "public, max-age=300")
 	respond.JSON(w, http.StatusOK, e.authority.Metadata())
+}
+
+// openIDConfiguration is the discovery document certificate issuers read the relay's keys through.
+func (e *wagEndpoints) openIDConfiguration(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set(headerCacheControl, "public, max-age=300")
+	respond.JSON(w, http.StatusOK, e.authority.OpenIDConfiguration())
 }
 
 // jwks is the key set the relay's access tokens verify with; 503 until a key service has answered.

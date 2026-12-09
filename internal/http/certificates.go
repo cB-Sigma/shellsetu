@@ -13,7 +13,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/cb-sigma/shellsetu/internal/accessapi"
 	"github.com/cb-sigma/shellsetu/internal/certs"
+	"github.com/cb-sigma/shellsetu/internal/oidc"
 	"github.com/cb-sigma/shellsetu/pkg/respond"
 )
 
@@ -136,12 +138,13 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 		respond.Refusal(w, http.StatusTooManyRequests, codeCertificateRateLimit, "too many certificates were asked for; try again in a minute")
 		return
 	}
+	request, ok := r.certificateRequest(w, req, who, claims, asked)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), signingWait)
 	defer cancel()
-	certificate, err := service.Sign(ctx, certs.Request{
-		IDToken: bearerOf(req), PublicKey: asked.key, User: who.Email, Principals: asked.principals,
-		TokenExpires: claims.Expires, EmailVerified: claims.EmailVerified, Claims: claims,
-	})
+	certificate, err := service.Sign(ctx, request)
 	if err != nil {
 		r.refuseForIssuer(w, service.Name(), err)
 		return
@@ -152,7 +155,9 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 	}
 	r.access.issued.remember(issued, now)
 	validBefore := issued.validBefore.UTC().Format(time.RFC3339)
-	r.logger.Info("certificate issued", "user", who.Email, "serial", issued.serial, "valid_before", validBefore, keyClientKind, asked.kind.logged(), keyCredentialKind, kind.credentialKind(), "issuer", service.Name())
+	fields := []any{"user", who.Email, "serial", issued.serial, "valid_before", validBefore, keyClientKind, asked.kind.logged(),
+		keyCredentialKind, kind.credentialKind(), "issuer", service.Name()}
+	r.logger.Info("certificate issued", append(fields, relayAgentFields(request.Agent)...)...)
 	r.emitIssued(issued, service.Name())
 	respond.JSON(w, http.StatusOK, CertificateBody{
 		Success: true, Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(certificate))),
@@ -349,4 +354,32 @@ func (b *issuedBook) vouches(claim certificateClaim, user string, now time.Time)
 	defer b.mu.Unlock()
 	held, ok := b.held[issuedKey(claim.serial, claim.fingerprint)]
 	return ok && held.user == user && now.Before(held.validBefore)
+}
+
+// certificateRequest is what the issuer is asked: the person's own token, or for an agent of the relay's, no token at
+// all (the agents' issuer logs in with one of the relay's own) and its mapping, checked again. When it cannot, it has
+// answered.
+func (r *Relay) certificateRequest(w http.ResponseWriter, req *http.Request, who accessapi.Person, claims oidc.Claims, asked certificateAsk) (certs.Request, bool) {
+	if who.Agent == "" {
+		return certs.Request{
+			IDToken: bearerOf(req), PublicKey: asked.key, User: who.Email, Principals: asked.principals,
+			TokenExpires: claims.Expires, EmailVerified: claims.EmailVerified, Claims: claims,
+		}, true
+	}
+	agent, ok := r.relayAgentSigning(req)
+	if !ok {
+		r.agentRefusal(w, who, http.StatusForbidden, codeAgentNotAllowed, "this agent is no longer one of this service's agents")
+		return certs.Request{}, false
+	}
+	return certs.Request{PublicKey: asked.key, User: who.Email, TokenExpires: claims.Expires, Agent: agent}, true
+}
+
+// relayAgentFields are the "certificate issued" line's fields for an agent of the relay's: which, and what its grant
+// said. None for a person.
+func relayAgentFields(agent *certs.Agent) []any {
+	if agent == nil {
+		return nil
+	}
+	return []any{"agent", agent.Name, "registration", agent.Registration, "workspace", agent.Workspace, "agent_id", agent.AgentID,
+		"principal", agent.Principal}
 }
