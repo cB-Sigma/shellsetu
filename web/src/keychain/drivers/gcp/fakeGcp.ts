@@ -8,6 +8,7 @@
  */
 import type { GcpKeychainConfig } from "../../../config";
 import { crc32c } from "./crc32c";
+import { settle } from "../../../lib/settle";
 
 export const FAKE_GCP: GcpKeychainConfig = { project: "shellsetu-test", quotaProject: "shellsetu-test", pool: "shellsetu-people", provider: "entra", secretPrefix: "shellsetu-kc-", subjectClaim: "sub" };
 
@@ -93,7 +94,7 @@ export class FakeGcp {
 
 	constructor(readonly settings: GcpKeychainConfig = FAKE_GCP) {}
 
-	readonly fetcher = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+	readonly fetcher = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => settle(() => {
 		if (this.offline) throw new TypeError("Failed to fetch");
 		const url = new URL(input instanceof Request ? input.url : input.toString());
 		const headers = new Headers(init?.headers);
@@ -116,7 +117,7 @@ export class FakeGcp {
 			return this.guarded(headers, add, () => this.add(add[3], body));
 		}
 		return googleError(404, "NOT_FOUND");
-	};
+	});
 
 	private secretManagerOrigin(): string {
 		return this.settings.location ? `https://secretmanager.${this.settings.location}.rep.googleapis.com` : "https://secretmanager.googleapis.com";

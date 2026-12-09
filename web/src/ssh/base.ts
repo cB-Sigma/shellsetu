@@ -414,10 +414,10 @@ export abstract class BaseSession {
 		let wrong = false;
 		while (keychainStore.get().status === "locked") {
 			if (epoch !== this.epoch || this.disposed) throw new SessionFailure({ code: "auth_cancelled", message: "" });
-			const answers = await this.askAuthPrompt({ kind: "passphrase", name: "Keychain", instruction: "", prompts: [{ text: "Passphrase", echo: false }], wrong, keychain: true });
+			const answers = await this.askAuthPrompt({ kind: "passphrase", name: "Keychain", instruction: "", prompts: [{ text: "Passphrase", echo: false }], wrong, keychain: true }); // NOSONAR: asks the person again until the passphrase is right
 			if (!answers?.[0]) throw new SessionFailure({ code: "auth_cancelled", message: "" });
 			try {
-				await unlockKeychain(answers[0]);
+				await unlockKeychain(answers[0]); // NOSONAR: asks the person again until the passphrase is right
 			} catch (error) {
 				if (!(error instanceof KeychainError) || error.reason !== "locked") throw new SessionFailure(keychainProblem(error, ref));
 			}
@@ -433,13 +433,13 @@ export abstract class BaseSession {
 		for (;;) {
 			let failure: SSHError;
 			try {
-				return await client.inspectIdentity(identity);
+				return await client.inspectIdentity(identity); // NOSONAR: asks the person again until the passphrase is right
 			} catch (reason) {
 				failure = toSSHError(reason);
 			}
 			if (failure.code !== "passphrase_required" && failure.code !== "bad_passphrase") throw new SessionFailure({ code: "bad_identity", message: failure.message });
 			if (epoch !== this.epoch || this.disposed) throw new SessionFailure({ code: "auth_cancelled", message: "" });
-			const answers = await this.askAuthPrompt({ kind: "passphrase", name: keyLabel, instruction: "", prompts: [{ text: "Passphrase", echo: false }], wrong: failure.code === "bad_passphrase" });
+			const answers = await this.askAuthPrompt({ kind: "passphrase", name: keyLabel, instruction: "", prompts: [{ text: "Passphrase", echo: false }], wrong: failure.code === "bad_passphrase" }); // NOSONAR: asks the person again until the passphrase is right
 			if (!answers?.[0]) throw new SessionFailure({ code: "auth_cancelled", message: "" });
 			identity.passphrase = answers[0];
 		}

@@ -5,6 +5,7 @@
  */
 import type { KeychainIndex } from "./model";
 import type { KeychainSettings } from "./vault";
+import { settle } from "../lib/settle";
 
 export const FAKE_SETTINGS: KeychainSettings = { vaultAddr: "https://vault.example", jwtMount: "jwt", jwtRole: "example-role", mount: "secret", prefix: "shellsetu" };
 /** The entity IDs of the two people the fake knows, who log in with "ada-jwt" and "grace-jwt". */
@@ -42,7 +43,7 @@ export class FakeVault {
 	/** Requests answered with this status instead, by method and a part of the path. */
 	readonly failing: { method: string; part: string; status: number }[] = [];
 
-	readonly fetcher: typeof fetch = async (input, init) => {
+	readonly fetcher: typeof fetch = (input, init) => settle(() => {
 		if (this.offline) throw new TypeError("Failed to fetch");
 		const url = new URL(addressOf(input));
 		const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -53,7 +54,7 @@ export class FakeVault {
 		const forced = this.failing.find(rule => rule.method === sent.method && sent.path.includes(rule.part));
 		if (forced) return this.answer(forced.status, { errors: ["forced failure"] });
 		return this.route(sent);
-	};
+	});
 
 	private answer(status: number, body?: unknown): Response {
 		return new Response(body === undefined ? null : JSON.stringify(body), { status });

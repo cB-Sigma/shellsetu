@@ -281,9 +281,9 @@ export class FilesController {
 		for (const folder of folders) {
 			const path = joinPath(base, folder);
 			try {
-				await sftp.mkdir(path);
+				await sftp.mkdir(path); // NOSONAR: folders are made parent first, so in order
 			} catch (error) {
-				const existing = await sftp.stat(path).catch(() => null);
+				const existing = await sftp.stat(path).catch(() => null); // NOSONAR: folders are made parent first, so in order
 				if (existing?.kind !== "directory" && !(existing?.kind === "symlink" && existing.linkIsDirectory)) throw error;
 			}
 		}
@@ -296,7 +296,7 @@ export class FilesController {
 		for (const entry of entries) {
 			try {
 				// A symlink is removed itself, never what it points at.
-				await sftp.remove(entry.path, entry.kind === "directory");
+				await sftp.remove(entry.path, entry.kind === "directory"); // NOSONAR: removed in order over the one SFTP channel, failures listed as they come
 			} catch (error) {
 				failed.push({ entry, error: errorLine(error) });
 			}

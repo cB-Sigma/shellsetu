@@ -90,7 +90,7 @@ export function open(env: KeychainEnv): Promise<{ index: KeychainIndex; orphans:
 		const orphans: Orphan[] = [];
 		const known: Record<EntryKind, ReadonlySet<string>> = { keys: new Set(index.keys.map(key => key.id)), identities: new Set(index.identities.map(identity => identity.id)) };
 		for (const kind of ["keys", "identities"] as const) {
-			const listed = listedIds(await kvList(session, kind), LIMITS[kind] * 2);
+			const listed = listedIds(await kvList(session, kind), LIMITS[kind] * 2); // NOSONAR: one request at a time to the person's Vault folder
 			for (const id of listed) if (!known[kind].has(id)) orphans.push({ kind, id });
 		}
 		return { index, orphans };
@@ -160,7 +160,7 @@ export function removeOrphans(env: KeychainEnv, orphans: readonly Orphan[]): Pro
 		const named = new Set([...index.keys.map(key => `keys/${key.id}`), ...index.identities.map(identity => `identities/${identity.id}`)]);
 		for (const orphan of orphans.slice(0, LIMITS.keys + LIMITS.identities)) {
 			const path = `${orphan.kind}/${orphan.id}`;
-			if (!named.has(path)) await kvRemove(session, path);
+			if (!named.has(path)) await kvRemove(session, path); // NOSONAR: one request at a time to the person's Vault folder
 		}
 	});
 }

@@ -301,7 +301,7 @@ function sync(): void {
 	flushing = (async () => {
 		do {
 			again = false;
-			await flush();
+			await flush(); // NOSONAR: one flush at a time; another runs only if something changed meanwhile
 		} while (again && active);
 		flushing = null;
 	})();
@@ -309,7 +309,7 @@ function sync(): void {
 
 /** Resolves once nothing is on its way to Vault (for tests). */
 export async function connectionsSettled(): Promise<void> {
-	while (flushing) await flushing;
+	while (flushing) await flushing; // NOSONAR: waits for the flush in progress, and any that follows it
 }
 
 /**

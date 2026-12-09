@@ -171,7 +171,7 @@ function Failure({ session, state }: Readonly<{ session: AnySession; state: Sess
 						<LogIn size={14} /> Sign in
 					</button>
 				)}
-				<button type="submit" className="btn primary" disabled={!valid || !portOk} autoFocus>
+				<button type="submit" className="btn primary" disabled={!valid || !portOk} autoFocus /* NOSONAR: focus goes to the reconnect action of the overlay the person is looking at */>
 					{quiet ? "Connect again" : "Retry"}
 				</button>
 			</footer>
@@ -226,7 +226,7 @@ function Restored({ session, state }: Readonly<{ session: AnySession; state: Ses
 						Reconnect all {others + 1} tabs
 					</button>
 				)}
-				<button type="button" className="btn primary" autoFocus onClick={connectThis}>
+				<button type="button" className="btn primary" autoFocus /* NOSONAR: focus goes to the connect action of the overlay the person is looking at */ onClick={connectThis}>
 					{hasIdentity ? "Connect" : (
 						<>
 							<FileKey2 size={14} /> {others > 0 ? `Import identity and reconnect ${others + 1} tabs` : "Import identity and connect"}

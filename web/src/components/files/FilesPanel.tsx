@@ -427,7 +427,7 @@ function PathField({ controller, path, invalid, setInvalid, onDone }: Readonly<{
 				className="input mono"
 				aria-label="Path"
 				value={value}
-				autoFocus
+				autoFocus // NOSONAR: the path field the person just asked to edit
 				spellCheck={false}
 				autoComplete="off"
 				aria-invalid={invalid || undefined}

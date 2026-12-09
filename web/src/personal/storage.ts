@@ -6,6 +6,7 @@
 import { allows, type KeychainEnv } from "../keychain/keychain";
 import { capabilities, folderPath, KeychainError, kvRead, kvWrite, withVault, type VaultSession } from "../keychain/vault";
 import { hostsFrom, storedHosts, type PersonalHost } from "./model";
+import { settle } from "../lib/settle";
 
 export interface PersonalStorage {
 	/** Shown to the person: where the list is. */
@@ -50,17 +51,18 @@ export function browserStorage(owner: string, storage: StorageLike | null = safe
 	};
 	return {
 		where: "browser",
-		load: async () => read(),
-		async update(change) {
-			const next = storedHosts(change(read()));
-			try {
-				if (next.hosts.length === 0) storage?.removeItem(browserKey(owner));
-				else storage?.setItem(browserKey(owner), JSON.stringify(next));
-			} catch {
-				// Blocked or full storage: the list lasts as long as the page.
-			}
-			return next.hosts;
-		},
+		load: () => settle(read),
+		update: change =>
+			settle(() => {
+				const next = storedHosts(change(read()));
+				try {
+					if (next.hosts.length === 0) storage?.removeItem(browserKey(owner));
+					else storage?.setItem(browserKey(owner), JSON.stringify(next));
+				} catch {
+					// Blocked or full storage: the list lasts as long as the page.
+				}
+				return next.hosts;
+			}),
 	};
 }
 

@@ -860,7 +860,7 @@ class MockSFTP implements SFTPClient {
 					const { value, done } = await reader.read();
 					if (cancelled) throw cancelled;
 					if (done) break;
-					await inPieces(value.length, sent);
+					await inPieces(value.length, sent); // NOSONAR: the stand-in paces a transfer chunk by chunk, as a real one arrives
 					if (keep) parts.push(value);
 				}
 				this.fs.writeFile(path, keep ? { data: joined(parts, transferred) } : { virtualSize: transferred });
@@ -893,7 +893,7 @@ function checkUploadTarget(fs: MockFs, path: string): void {
 async function inPieces(length: number, sent: (piece: number) => void): Promise<void> {
 	for (let offset = 0; offset < length; offset += CHUNK) {
 		const piece = Math.min(CHUNK, length - offset);
-		await sleep((piece / mockControl.transferRate) * 1000);
+		await sleep((piece / mockControl.transferRate) * 1000); // NOSONAR: the stand-in paces a transfer chunk by chunk, as a real one arrives
 		sent(piece);
 	}
 }
