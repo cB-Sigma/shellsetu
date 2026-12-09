@@ -161,6 +161,8 @@ type Point struct {
 	slots    chan struct{}
 	mu       sync.Mutex
 	inflight map[string]*flight
+	// asking counts the questions being asked about each subject (its type and ID): at most MaxInFlightPerSubject.
+	asking map[string]int
 }
 
 // flight is a question being asked: done is closed once decision is known.
@@ -171,7 +173,12 @@ type flight struct {
 }
 
 // MaxInFlight bounds the questions asked of the point at once: one more is refused at once (busy), never queued.
-const MaxInFlight = 64
+// MaxInFlightPerSubject bounds those about one subject (a person, an agent, a person via a client), so that one
+// subject asking many different questions at once is busy itself and never makes the point busy for the others.
+const (
+	MaxInFlight           = 64
+	MaxInFlightPerSubject = 4
+)
 
 // New is the decision point cfg names (config.Policy, checked already).
 func New(cfg *config.Policy, opt Options) *Point {
@@ -188,7 +195,7 @@ func New(cfg *config.Policy, opt Options) *Point {
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Point{settings: *cfg, client: client, logger: opt.Logger, now: opt.Now, cache: newYesCache(cfg.CacheTTL),
-		slots: make(chan struct{}, MaxInFlight), inflight: map[string]*flight{}}
+		slots: make(chan struct{}, MaxInFlight), inflight: map[string]*flight{}, asking: map[string]int{}}
 }
 
 // newTransport is the point's own connection pool: as many idle connections to it as questions may be asked at once.
@@ -233,7 +240,8 @@ func (p *Point) Decide(ctx context.Context, ask Ask) Decision {
 		return decision
 	}
 	request := evaluation{Subject: entity{Type: ask.SubjectType, ID: id}, Action: action{Name: ask.Action}, Resource: ask.Resource, Context: ask.Context}
-	// The question is the cache's key, without its time: a yes holds for the same question asked again within the TTL.
+	// The question is the cache's key, without its time (a caller's is ignored: the time is set when it is asked), so
+	// a yes holds for the same question asked again within the TTL.
 	request.Context.Time = ""
 	key, _ := json.Marshal(request)
 	if p.cache.holds(string(key), started) {
@@ -273,8 +281,14 @@ func (p *Point) shared(ctx context.Context, key string, request evaluation) (Dec
 	return asking.decision, asking.requestID
 }
 
-// limited asks request when fewer than MaxInFlight questions are being asked, and answers busy at once otherwise.
+// limited asks request when fewer than MaxInFlightPerSubject questions are being asked about its subject and fewer
+// than MaxInFlight in all, and answers busy at once otherwise.
 func (p *Point) limited(ctx context.Context, request evaluation) (Decision, string) {
+	subject := request.Subject.Type + " " + request.Subject.ID
+	if !p.takeSubject(subject) {
+		return unavailable(ReasonBusy), ""
+	}
+	defer p.dropSubject(subject)
 	select {
 	case p.slots <- struct{}{}:
 	default:
@@ -284,6 +298,26 @@ func (p *Point) limited(ctx context.Context, request evaluation) (Decision, stri
 	request.Context.Time = p.now().UTC().Format(time.RFC3339)
 	requestID := newRequestID()
 	return p.ask(ctx, request, requestID), requestID
+}
+
+// takeSubject counts one more question about subject, unless MaxInFlightPerSubject are being asked already.
+func (p *Point) takeSubject(subject string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.asking[subject] >= MaxInFlightPerSubject {
+		return false
+	}
+	p.asking[subject]++
+	return true
+}
+
+// dropSubject counts one question about subject less.
+func (p *Point) dropSubject(subject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.asking[subject]--; p.asking[subject] <= 0 {
+		delete(p.asking, subject)
+	}
 }
 
 // SubjectID is the subject ID the decision point is told for a subject of type subjectType named name: an agent's
@@ -419,6 +453,11 @@ func memberOf(raw []byte, name string) (json.RawMessage, bool, bool) {
 
 // unavailable is no answer, for reason.
 func unavailable(reason string) Decision { return Decision{Unavailable: true, Reason: reason} }
+
+// NotTheCallers reports whether there was no answer for a reason of the point's or the relay's own (a timeout, a
+// failure, settings that cannot be used), never because of what the caller did: not a refusal, and not busy (which
+// one subject asking too much at once can cause).
+func (d Decision) NotTheCallers() bool { return d.Unavailable && d.Reason != ReasonBusy }
 
 // Outcome is the decision's outcome in the log: allow, deny or error.
 func (d Decision) Outcome() string {

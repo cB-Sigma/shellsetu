@@ -525,7 +525,7 @@ line with `reason=replay`.
 | `resource_type` | string | no | `mcp_resource`, `target` or `certificate_issuer` |
 | `resource` | string | yes | the resource's ID: the token's resource, the server's ID, a personal connection's address as the relay dials it (`addr:192.0.2.10`, `addr:[2001:db8::1]:2222`: an address the person typed), or the issuer's name |
 | `outcome` | string | no | `allow`, `deny` or `error` |
-| `reason` | string | no | `allowed`, `cached` (a yes remembered); `denied`, `undefined` (OPA: no rule gave a result), `not_boolean`, `subject_email` (deny); `timeout`, `unreachable`, `status` (not exactly 200), `redirect` (never followed), `oversize` (over 64 KiB), `malformed` (not one JSON object, no `decision`, `decision` or `result` named twice, or another `X-Request-ID` echoed), `busy` (64 questions already being asked: not asked), `misconfigured` (the settings cannot be used: not asked) (error) |
+| `reason` | string | no | `allowed`, `cached` (a yes remembered); `denied`, `undefined` (OPA: no rule gave a result), `not_boolean`, `subject_email` (deny); `timeout`, `unreachable`, `status` (not exactly 200), `redirect` (never followed), `oversize` (over 64 KiB), `malformed` (not one JSON object, no `decision`, `decision` or `result` named twice, or another `X-Request-ID` echoed), `busy` (64 questions already being asked, or 4 about this subject: not asked), `misconfigured` (the settings cannot be used: not asked) (error) |
 | `duration_ms` | integer | no | how long the decision took |
 | `request_id` | string | no | the `X-Request-ID` sent, to find the decision in the point's own log (the same for identical questions asked at once, which are asked once); empty for a remembered yes, a subject not sent, `busy` or `misconfigured` |
 

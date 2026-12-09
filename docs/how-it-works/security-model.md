@@ -169,8 +169,12 @@ decision point is asked before a token is issued, a session started or a certifi
   page can sign with Vault directly (until the relay reaches Vault, or when it answers `issuer_unavailable`), and
   anyone who can reach Vault can too. Keep Vault's signing path reachable only from the relay, and rely on `connect`,
   which every session through the relay is asked about.
-- **Bounded.** At most 64 questions at once (one more is refused, never queued); identical questions at once are
-  asked once.
+- **Bounded.** At most 64 questions at once, and 4 about any one subject (one more is refused, never queued), so one
+  subject cannot make the point busy for the others; identical questions at once are asked once. Refusals count
+  against a person's signings like certificates; only the point's own failures do not.
+- **Rules must cover personal connections.** A personal connection is asked about as `addr:<address>`: a rule that
+  names only server IDs does not cover it.
+- **Without sign-in, closed.** `POLICY_DECISION_POINT` without sign-in refuses every session (503).
 
 ## What is not the relay's job
 

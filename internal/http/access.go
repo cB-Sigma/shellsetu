@@ -692,7 +692,7 @@ func (r *Relay) issueTicket(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// The external policy last: it can only narrow what the relay's own rules and the access service allowed.
-	if !r.policyAllows(w, req, r.connectAsk(who, kind, held)) {
+	if _, ok := r.policyAllows(w, req, r.connectAsk(who, kind, held)); !ok {
 		return
 	}
 	held.person, held.certificate = who, claim

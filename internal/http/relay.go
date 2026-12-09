@@ -61,13 +61,15 @@ type Dialer func(ctx context.Context, target Target) (net.Conn, error)
 type Relay struct {
 	// wag verifies the relay's own access tokens, which agents with a Workload Authorization Grant present
 	// (internal/agentauth); nil without WAG.
-	wag         *agentauth.Authority
-	logger      *slog.Logger
-	targets     map[string]Target
-	ordered     []Target
-	dial        Dialer
-	maxSessions int64
-	sessions    atomic.Int64
+	wag *agentauth.Authority
+	// policyWithoutSignIn refuses every session (Deps.PolicyWithoutSignIn).
+	policyWithoutSignIn bool
+	logger              *slog.Logger
+	targets             map[string]Target
+	ordered             []Target
+	dial                Dialer
+	maxSessions         int64
+	sessions            atomic.Int64
 	// publicHost is the host name the service is served under (set by NewRouter from Deps.PublicHost); empty when
 	// not configured. See originAllowed.
 	publicHost string
@@ -595,6 +597,11 @@ func (r *Relay) granted(w http.ResponseWriter, req *http.Request, upgrade bool) 
 	query := req.URL.Query()
 	port, ok := portFromQuery(w, query)
 	if !ok {
+		return grant{}, false
+	}
+	if r.access == nil && r.policyWithoutSignIn {
+		// An external policy that cannot be asked without sign-in: closed, not the trial's open door.
+		respondPolicyUnavailable(w)
 		return grant{}, false
 	}
 	if r.access == nil {

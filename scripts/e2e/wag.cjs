@@ -48,7 +48,7 @@ function printed(child, pattern) {
 
 /** Checks that the service logged each tool call by agent, and nothing a call carried; resolves with the count. */
 function checkToolLog(text) {
-	const calls = text.split("\n").filter(line => line.includes('"msg":"mcp tool call"'));
+	const calls = lines(text).filter(line => line.includes('"msg":"mcp tool call"'));
 	const wanted = calls.filter(line => line.includes('"agent":"wag:deploy"') && line.includes('"duration_ms"') && line.includes('"outcome"'));
 	if (calls.length < 5 || wanted.length !== calls.length) throw new Error(`${calls.length} lines: ${calls.join(" | ")}`);
 	if (/agent-was-here|written by the remote MCP service|Bearer|eyJ/.test(text)) throw new Error("the log holds what a call carried, or a token");
@@ -64,8 +64,7 @@ function runAgent(args) {
 		child.on("error", reject);
 		child.on("exit", () =>
 			resolve(
-				text
-					.split("\n")
+				lines(text)
 					.filter(Boolean)
 					.map(line => {
 						const [verdict, name, detail] = line.split("\t");
@@ -76,11 +75,47 @@ function runAgent(args) {
 	});
 }
 
+/** The relay of the suite's WAG modes: the web app, agentbox and dev as its servers, and mode's flags. */
+function startRelay(env, agentbox, ...mode) {
+	const targets = `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`;
+	return startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", targets, ...mode, "-wag-ca", env.dev.file(CA_KEY), "-verbose"], /^/);
+}
+
+/** `shellsetu mcp serve --http` on mcpPort in front of relayBase, for resource, with the suite's TLS certificate. */
+function startService(mcpPort, relayBase, resource, tlsDir, more = [], env = undefined) {
+	const args = ["mcp", "serve", "--http", `127.0.0.1:${mcpPort}`, "--relay", relayBase, "--resource", resource, ...more];
+	args.push("--tls-cert", certFile(tlsDir), "--tls-key", path.join(tlsDir, "key.pem"), "--accept-new-host-keys");
+	return startLogging(path.join(bin, "shellsetu"), args, /remote MCP service serving/, env);
+}
+
+/** The agent's arguments for the service at resource, in front of relayBase, trusting the suite's certificate. */
+function agentArgs(resource, relayBase, tlsDir, ...more) {
+	return ["-mcp", resource, "-relay", relayBase, "-ca", certFile(tlsDir), ...more];
+}
+
+/** Where the agent gets the stand-in platform's grants. */
+const mintArgs = mint => ["-mint", mint];
+
+/** text's lines. */
+const lines = text => text.split("\n");
+
+/** The suite's TLS certificate for the service, made by `mcpclient cert`. */
+const certFile = tlsDir => path.join(tlsDir, "cert.pem");
+
+// The development servers' CA key file; the agent's name; ada's server and her two clients (the basic one's secret is
+// the suite's own, nothing real).
+const CA_KEY = "ca_key";
+const AGENT = "wag:deploy";
+const PERSON_SERVER = "dev";
+const BASIC_CLIENT = "e2e-basic-app";
+const KEY_CLIENT = "e2e-key-app";
+const PERSON_ARGS = ["-person", PERSON_SERVER, "-basic-client", BASIC_CLIENT, "-basic-secret", "e2e-client-secret-for-the-suite-only-0001", "-key-client", KEY_CLIENT];
+
 async function wag(env, check) {
 	const agentbox = new DevSSHD({ port: await freePort(), credentials: path.join(env.work, "agentbox"), root: path.join(env.work, "agentbox-root"), user: "agent-deploy" });
 	fs.mkdirSync(agentbox.root, { recursive: true });
 	fs.mkdirSync(agentbox.credentials, { recursive: true });
-	for (const shared of ["ca_key", "id_ed25519"]) fs.copyFileSync(env.dev.file(shared), agentbox.file(shared));
+	for (const shared of [CA_KEY, "id_ed25519"]) fs.copyFileSync(env.dev.file(shared), agentbox.file(shared));
 	await agentbox.start();
 	const mcpPort = await freePort();
 	// A resource is https: the service serves TLS with a certificate the agent trusts.
@@ -88,16 +123,16 @@ async function wag(env, check) {
 	const tlsDir = path.join(env.work, "mcp-tls");
 	fs.mkdirSync(tlsDir, { recursive: true });
 	await new Promise((resolve, reject) => spawn(path.join(bin, "e2e-mcpclient"), ["cert", tlsDir], { stdio: "inherit" }).on("exit", code => (code === 0 ? resolve() : reject(new Error(`cert: ${code}`)))));
-	const relay = startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`, "-wag", resource, "-wag-ca", env.dev.file("ca_key"), "-verbose"], /^/);
+	const relay = startRelay(env, agentbox, "-wag", resource);
 	// Its standard output says when it is ready (printed below); its standard error is only kept.
 	relay.ready.catch(() => {});
 	let service;
 	try {
 		const [, mint, relayAddress] = await printed(relay.child, /wag (\S+)\nlistening (\S+)\n/);
 		const relayBase = `http://${relayAddress}`;
-		service = startLogging(path.join(bin, "shellsetu"), ["mcp", "serve", "--http", `127.0.0.1:${mcpPort}`, "--relay", relayBase, "--resource", resource, "--tls-cert", path.join(tlsDir, "cert.pem"), "--tls-key", path.join(tlsDir, "key.pem"), "--accept-new-host-keys"], /remote MCP service serving/);
+		service = startService(mcpPort, relayBase, resource, tlsDir);
 		await service.ready;
-		for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-mint", mint, "-ca", path.join(tlsDir, "cert.pem")])) {
+		for (const result of await runAgent(agentArgs(resource, relayBase, tlsDir, ...mintArgs(mint)))) {
 			await check(`wag: ${result.name}`, async () => {
 				if (!result.ok) throw new Error(result.detail);
 				return result.detail;
@@ -108,21 +143,20 @@ async function wag(env, check) {
 		});
 		await check("wag: the service logs each tool call by agent, without what it carried", async () => checkToolLog(service.output.text));
 		// ID-JAG beside WAG: ada, through a client_secret_basic client and a private_key_jwt one, on her own server.
-		const personArgs = ["-person", "dev", "-basic-client", "e2e-basic-app", "-basic-secret", "e2e-client-secret-for-the-suite-only-0001", "-key-client", "e2e-key-app"];
-		for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-mint", mint, "-ca", path.join(tlsDir, "cert.pem"), ...personArgs])) {
+		for (const result of await runAgent(agentArgs(resource, relayBase, tlsDir, ...mintArgs(mint), ...PERSON_ARGS))) {
 			await check(result.name, async () => {
 				if (!result.ok) throw new Error(result.detail);
 				return result.detail;
 			});
 		}
 		await check("idjag: ada's certificates name the client, on the path for people via clients", async () => {
-			for (const client of ["e2e-basic-app", "e2e-key-app"]) {
+			for (const client of [BASIC_CLIENT, KEY_CLIENT]) {
 				if (!new RegExp(`msg="certificate issued" user=ada .*via_client=${client}`).test(relay.output.text)) throw new Error(`no certificate for ada via ${client}`);
 			}
 			if (!/msg="ID-JAG refused" .*reason=client_secret_invalid/.test(relay.output.text)) throw new Error("the wrong secret was not logged");
 		});
 		await check("idjag: the service names the person and the client", async () => {
-			if (!/"msg":"mcp tool call","user":"ada","via_client":"e2e-key-app"/.test(service.output.text)) throw new Error("no tool call by ada via e2e-key-app");
+			if (!service.output.text.includes(`"msg":"mcp tool call","user":"ada","via_client":"${KEY_CLIENT}"`)) throw new Error(`no tool call by ada via ${KEY_CLIENT}`);
 		});
 		await gatewayMode(env, check, agentbox, tlsDir, false);
 		await gatewayMode(env, check, agentbox, tlsDir, true);
@@ -144,16 +178,16 @@ async function gatewayMode(env, check, agentbox, tlsDir, sshSign) {
 	const mode = sshSign ? "gateway (the gateway signs)" : "gateway (the relay signs, with a login key)";
 	const mcpPort = await freePort();
 	const resource = `https://127.0.0.1:${mcpPort}/mcp`;
-	const relay = startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`, "-wag-gateway", resource, "-wag-ca", env.dev.file("ca_key"), ...(sshSign ? ["-wag-gateway-ssh"] : []), "-verbose"], /^/);
+	const relay = startRelay(env, agentbox, "-wag-gateway", resource, ...(sshSign ? ["-wag-gateway-ssh"] : []));
 	relay.ready.catch(() => {});
 	let service;
 	try {
 		const [, issuer, mint, gatewayCert, relayAddress] = await printed(relay.child, /gateway (\S+) (\S+) (\S+)\nlistening (\S+)\n/);
 		const relayBase = `http://${relayAddress}`;
 		// The service trusts the stand-in gateway's certificate (and only it) for the gateway's metadata and keys.
-		service = startLogging(path.join(bin, "shellsetu"), ["mcp", "serve", "--http", `127.0.0.1:${mcpPort}`, "--relay", relayBase, "--resource", resource, "--gateway", "--authorization-server", issuer, "--tls-cert", path.join(tlsDir, "cert.pem"), "--tls-key", path.join(tlsDir, "key.pem"), "--accept-new-host-keys"], /remote MCP service serving/, { SSL_CERT_FILE: gatewayCert });
+		service = startService(mcpPort, relayBase, resource, tlsDir, ["--gateway", "--authorization-server", issuer], { SSL_CERT_FILE: gatewayCert });
 		await service.ready;
-		for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-gateway", mint, "-person", "dev", "-ca", path.join(tlsDir, "cert.pem")])) {
+		for (const result of await runAgent(agentArgs(resource, relayBase, tlsDir, "-gateway", mint, "-person", PERSON_SERVER))) {
 			await check(result.name.replace(/^gateway:/, `${mode}:`), async () => {
 				if (!result.ok) throw new Error(result.detail);
 				return result.detail;
@@ -216,17 +250,16 @@ async function policyMode(check, agentbox, env, tlsDir, protocol) {
 	const mode = `policy (${protocol})`;
 	const mcpPort = await freePort();
 	const resource = `https://127.0.0.1:${mcpPort}/mcp`;
-	const relay = startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`, "-wag", resource, "-wag-ca", env.dev.file("ca_key"), "-policy", protocol, "-verbose"], /^/);
+	const relay = startRelay(env, agentbox, "-wag", resource, "-policy", protocol);
 	relay.ready.catch(() => {});
 	let service;
 	try {
 		const [, mint, point, relayAddress] = await printed(relay.child, /wag (\S+)\npolicy (\S+)\nlistening (\S+)\n/);
 		const relayBase = `http://${relayAddress}`;
-		service = startLogging(path.join(bin, "shellsetu"), ["mcp", "serve", "--http", `127.0.0.1:${mcpPort}`, "--relay", relayBase, "--resource", resource, "--tls-cert", path.join(tlsDir, "cert.pem"), "--tls-key", path.join(tlsDir, "key.pem"), "--accept-new-host-keys"], /remote MCP service serving/);
+		service = startService(mcpPort, relayBase, resource, tlsDir);
 		await service.ready;
-		const personArgs = ["-person", "dev", "-basic-client", "e2e-basic-app", "-basic-secret", "e2e-client-secret-for-the-suite-only-0001", "-key-client", "e2e-key-app"];
-		for (const args of [[], personArgs]) {
-			for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-mint", mint, "-ca", path.join(tlsDir, "cert.pem"), ...args])) {
+		for (const args of [[], PERSON_ARGS]) {
+			for (const result of await runAgent(agentArgs(resource, relayBase, tlsDir, ...mintArgs(mint), ...args))) {
 				await check(`${mode}: ${result.name}`, async () => {
 					if (!result.ok) throw new Error(result.detail);
 					return result.detail;
@@ -236,7 +269,7 @@ async function policyMode(check, agentbox, env, tlsDir, protocol) {
 		await check(`${mode}: the point was asked at each point, about the agent and about ada as an HMAC`, async () => {
 			const [, asked] = await call(`${point}/control/asked`);
 			const seen = new Set(asked.map(q => `${q.subject.type} ${q.subject.id} ${q.action.name}`));
-			for (const subject of ["agent wag:deploy", `user_via_client ${subjectOf("ada")}`]) {
+			for (const subject of [`agent ${AGENT}`, `user_via_client ${subjectOf("ada")}`]) {
 				for (const action of ["issue_token", "connect", "issue_certificate"]) {
 					if (!seen.has(`${subject} ${action}`)) throw new Error(`never asked: ${subject} ${action}`);
 				}
@@ -244,7 +277,9 @@ async function policyMode(check, agentbox, env, tlsDir, protocol) {
 			if (asked.some(q => q.protocol !== protocol || !q.request_id)) throw new Error("a question of another protocol, or without X-Request-ID");
 			return `${asked.length} questions`;
 		});
-		const control = (what, match) => call(`${point}/control/${what}`, jsonRequest(match || {}));
+		// The stand-in point's rules: deny what a match matches, or allow everything again.
+		const deny = match => call(`${point}/control/deny`, jsonRequest(match));
+		const allowAll = () => call(`${point}/control/allow`, jsonRequest({}));
 		const grant = await (await fetch(`${mint}?agent_id=agent-1`)).text();
 		const exchange = () =>
 			call(`${relayBase}/api/v1/oauth/token`, {
@@ -254,35 +289,35 @@ async function policyMode(check, agentbox, env, tlsDir, protocol) {
 			});
 		let token;
 		await check(`${mode}: a token the policy refuses is invalid_grant, and the grant is not spent`, async () => {
-			await control("deny", { Subject: "wag:deploy", Action: "issue_token" });
+			await deny({ Subject: AGENT, Action: "issue_token" });
 			const [status, body] = await exchange();
 			if (status !== 400 || body.error !== "invalid_grant") throw new Error(`refused: ${status} ${JSON.stringify(body)}`);
-			await control("allow");
+			await allowAll();
 			const [again, issued] = await exchange();
 			if (again !== 200 || !issued.access_token) throw new Error(`the same grant, allowed: ${again} ${JSON.stringify(issued)}`);
 			token = issued.access_token;
 		});
 		await check(`${mode}: a session or a certificate the policy refuses is 403 policy_denied`, async () => {
-			await control("deny", { Subject: "wag:deploy", Action: "connect" });
-			await control("deny", { Subject: "wag:deploy", Action: "issue_certificate" });
+			await deny({ Subject: AGENT, Action: "connect" });
+			await deny({ Subject: AGENT, Action: "issue_certificate" });
 			const [ticket, refusal] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: "agentbox", clientKind: "agent" }, token));
 			const [certificate, refused] = await call(`${relayBase}/api/v1/certificates`, jsonRequest({ publicKey: sshPublicKey(), clientKind: "agent" }, token));
-			await control("allow");
+			await allowAll();
 			if (ticket !== 403 || refusal.code !== "policy_denied" || certificate !== 403 || refused.code !== "policy_denied") throw new Error(`${ticket} ${JSON.stringify(refusal)}, ${certificate} ${JSON.stringify(refused)}`);
 		});
 		await check(`${mode}: the page's person is asked about too, by HMAC`, async () => {
 			const person = subjectOf("alice@e2e.test");
-			const [allowed, ticketBody] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: "dev" }, policyPersonToken));
+			const [allowed, ticketBody] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: PERSON_SERVER }, policyPersonToken));
 			const [signed, signedBody] = await call(`${relayBase}/api/v1/certificates`, jsonRequest({ publicKey: sshPublicKey() }, policyPersonToken));
 			if (allowed !== 200 || signed !== 200) throw new Error(`allowed: ${allowed} ${JSON.stringify(ticketBody)}, ${signed} ${JSON.stringify(signedBody)}`);
-			await control("deny", { Subject: person });
-			const [denied] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: "dev" }, policyPersonToken));
+			await deny({ Subject: person });
+			const [denied] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: PERSON_SERVER }, policyPersonToken));
 			const [refused] = await call(`${relayBase}/api/v1/certificates`, jsonRequest({ publicKey: sshPublicKey() }, policyPersonToken));
-			await control("allow");
+			await allowAll();
 			if (denied !== 403 || refused !== 403) throw new Error(`denied: ${denied}, ${refused}`);
-			const lines = relay.output.text.split("\n").filter(line => line.includes('msg="policy decision"'));
-			if (!lines.some(line => line.includes(`subject=${person}`) && line.includes("outcome=deny"))) throw new Error("no refusal line for the person's HMAC");
-			if (lines.some(line => line.includes("alice@e2e.test"))) throw new Error("a policy line names the person's address");
+			const decisions = lines(relay.output.text).filter(line => line.includes('msg="policy decision"'));
+			if (!decisions.some(line => line.includes(`subject=${person}`) && line.includes("outcome=deny"))) throw new Error("no refusal line for the person's HMAC");
+			if (decisions.some(line => line.includes("alice@e2e.test"))) throw new Error("a policy line names the person's address");
 		});
 	} finally {
 		await service?.stop();

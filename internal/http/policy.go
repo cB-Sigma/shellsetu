@@ -21,21 +21,27 @@ const (
 
 // policyAllows asks the external policy decision point (Access.Policy), when there is one, about ask: after every
 // rule of the relay's own has allowed it, so it can only narrow. When it refuses it has answered: 403 policy_denied
-// for anything but a yes, 503 policy_unavailable when no answer could be had.
-func (r *Relay) policyAllows(w http.ResponseWriter, req *http.Request, ask policy.Ask) bool {
+// for anything but a yes, 503 policy_unavailable when no answer could be had. It answers the decision too (a yes when
+// there is no point).
+func (r *Relay) policyAllows(w http.ResponseWriter, req *http.Request, ask policy.Ask) (policy.Decision, bool) {
 	if r.access.Policy == nil {
-		return true
+		return policy.Decision{Allowed: true}, true
 	}
 	decision := r.access.Policy.Decide(req.Context(), ask)
 	switch {
 	case decision.Allowed:
-		return true
+		return decision, true
 	case decision.Unavailable:
-		respond.Refusal(w, http.StatusServiceUnavailable, codePolicyUnavailable, "the access policy cannot be asked right now; try again shortly")
+		respondPolicyUnavailable(w)
 	default:
 		respond.Refusal(w, http.StatusForbidden, codePolicyDenied, "the access policy does not allow this")
 	}
-	return false
+	return decision, false
+}
+
+// respondPolicyUnavailable answers 503 policy_unavailable: the point could not be asked (or must be, and cannot).
+func respondPolicyUnavailable(w http.ResponseWriter) {
+	respond.Refusal(w, http.StatusServiceUnavailable, codePolicyUnavailable, "the access policy cannot be asked right now; try again shortly")
 }
 
 // policyAsk is what the decision point is asked when who, in a session of kind, wants action on resource: an agent of

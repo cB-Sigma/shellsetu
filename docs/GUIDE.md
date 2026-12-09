@@ -1057,7 +1057,9 @@ allowed the request, so it can only narrow: anything but an explicit yes is a re
 > ERROR at startup (`the external policy is misconfigured: …`) and refuses everything the point would be asked about,
 > as it does with sign-in set incompletely: 503 `policy_unavailable` for tickets and certificates, and 503
 > `temporarily_unavailable` with `Retry-After` at the token endpoint, until the settings are fixed. `POLICY_*`
-> settings without `POLICY_DECISION_POINT` are only a warning: they do nothing.
+> settings without `POLICY_DECISION_POINT` are only a warning: they do nothing. `POLICY_DECISION_POINT` without
+> sign-in is such a setting too: there is nobody to ask about, so every session (to a listed server or a personal
+> address) is refused with 503 `policy_unavailable`.
 
 | Point | Asked about | Subject | Action | Resource |
 | --- | --- | --- | --- | --- |
@@ -1093,8 +1095,11 @@ then only discoverable there: the relay does not read that metadata, so a PDP wh
 everything until it is fixed (above), each problem warned about with the suffix `the external policy refuses every
 token, session and certificate until it is fixed`.
 
-At most 64 questions are asked of the point at once: one more is refused at once (`busy`, 503), never queued, so a
-slow point cannot pile up the relay's requests. The same question asked several times at once (the same subject,
+At most 64 questions are asked of the point at once, and at most 4 about any one subject (a person, an agent, a
+person via a client): one more is refused at once (`busy`, 503), never queued, so a slow point cannot pile up the
+relay's requests, and one subject asking many different questions at once is busy only itself. A certificate refused
+because the point failed (a timeout, an error, settings that cannot be used) does not use up the person's signings;
+one refused by the point, or busy, counts like any signing. The same question asked several times at once (the same subject,
 action, resource and context) is asked once and answered to all. The relay keeps its own pool of connections to the
 point.
 
@@ -1194,10 +1199,12 @@ allow if {
 	input.context.port == 22
 }
 
-# People reach every server and get certificates; only operators reach production.
+# People reach every listed server but production, and get certificates; only operators reach production, and
+# only operators make personal connections (an addr: resource is an address, which no rule about IDs covers).
 allow if {
 	input.subject.type in {"user", "user_via_client"}
 	input.action.name in {"connect", "issue_certificate", "issue_token"}
+	not input.context.personal
 	not startswith(input.resource.id, "prod-")
 }
 
@@ -1208,6 +1215,13 @@ allow if {
 
 with `POLICY_DECISION_POINT=opa:https://opa.example.com/v1/data/shellsetu/allow`. Keeping the key out of OPA (and
 listing precomputed IDs instead) keeps the IDs pseudonymous there too.
+
+**Rules must cover personal connections too.** Where `SSH_ALLOWED_NETWORKS` allows personal connections, a person can
+ask for any address in those networks as `addr:<address>`, a listed server's address included (the relay refuses an
+address it lists as one of the person's own servers, but not every server it knows). A rule that only names server
+IDs (`not startswith(input.resource.id, "prod-")`) then lets that person reach a production server by its address.
+Deny `connect` with `context.personal` for the subjects it should not cover (as above), or match the address and
+`context.port` themselves.
 
 `POLICY_SUBJECT=plain` sends the relay user ID itself instead (no key needed). Even then an ID that reads as an
 e-mail address (it has an `@`) is not sent: the decision is a refusal (`subject_email`) unless
@@ -1247,7 +1261,9 @@ the same. So with Vault or OpenBao, `issue_certificate` is advisory unless Vault
 put Vault behind network policy that lets only the relay reach its SSH signing path (the page then always asks the
 relay), and treat `connect` as the real gate: every session through the relay is asked about at session start,
 whatever signed its certificate. With step-ca or the relay's own CA only the relay signs, so `issue_certificate`
-holds.
+holds. (The page signs around the relay only on 503 `issuer_unavailable`: before the external policy it did so on any
+503, so a point that could not be asked would have been signed around; now `policy_unavailable`, and any other 503,
+stands.)
 
 #### The access service's decisions, from the same point
 

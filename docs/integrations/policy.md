@@ -65,6 +65,10 @@ point is never sent a token, a grant or a key.
 
 A refused grant is never spent: the point is asked before its `jti` is recorded.
 
+Rules must cover personal connections too: they are asked about as `addr:<address>`, so a rule that names only
+server IDs lets a person reach the same server by its address. Deny `context.personal` for the subjects it should not
+cover, or match the address and `context.port`.
+
 With Vault or OpenBao the page can sign with Vault directly, so `issue_certificate` is advisory there unless Vault's
 signing path is reachable only from the relay; `connect` is the gate every session through the relay passes. Each decision is one
 `policy decision` log line ([LOGS.md](../LOGS.md)) with the `X-Request-ID` the point was sent.

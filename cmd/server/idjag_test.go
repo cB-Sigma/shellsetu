@@ -127,21 +127,24 @@ func TestThePolicyIsSetOnlyOnASignIn(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	access := &httpapi.Access{}
-	if point := newPolicy(logger, cfg, access); point == nil || access.Policy != point || !strings.Contains(logs.String(), "subjects=hmac") ||
+	if point, closed := newPolicy(logger, cfg, access); point == nil || closed || access.Policy != point || !strings.Contains(logs.String(), "subjects=hmac") ||
 		strings.Contains(logs.String(), strings.Repeat("k", config.MinPolicySubjectKey)) {
 		t.Errorf("with sign-in: %v %s", point, logs.String())
 	}
-	for name, access := range map[string]*httpapi.Access{"no sign-in": nil, "a broken sign-in": {Broken: true}} {
-		if point := newPolicy(logger, cfg, access); point != nil {
-			t.Errorf("%s: a policy", name)
-		}
+	// Without sign-in: no point, and every session refused (closed), with an ERROR.
+	logs.Reset()
+	if point, closed := newPolicy(logger, cfg, nil); point != nil || !closed || !strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("no sign-in: %v %v %s", point, closed, logs.String())
 	}
-	if newPolicy(logger, nil, &httpapi.Access{}) != nil {
+	if point, closed := newPolicy(logger, cfg, &httpapi.Access{Broken: true}); point != nil || closed {
+		t.Error("a broken sign-in: a policy")
+	}
+	if point, closed := newPolicy(logger, nil, &httpapi.Access{}); point != nil || closed {
 		t.Error("a policy without settings")
 	}
 	broken := &config.Policy{Protocol: config.PolicyOPA, Broken: true, Problems: []string{"POLICY_TIMEOUT"}}
 	logs.Reset()
-	if point := newPolicy(logger, broken, access); point == nil || access.Policy != point || !strings.Contains(logs.String(), "level=ERROR") ||
+	if point, _ := newPolicy(logger, broken, access); point == nil || access.Policy != point || !strings.Contains(logs.String(), "level=ERROR") ||
 		!strings.Contains(logs.String(), "the external policy is misconfigured") {
 		t.Errorf("broken settings: %v %s", point, logs.String())
 	}
