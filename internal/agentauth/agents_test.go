@@ -110,6 +110,12 @@ func TestOnlyTheRelaysOwnCurrentAccessTokensAreTaken(t *testing.T) {
 	checkRefused("a login token", signed(claims, "JWT"))
 	checkRefused("another subject", signed(with(claims, "sub", "wag:other"), accessTokenType))
 	checkRefused("another registration", signed(with(claims, "wag", map[string]string{"registration": "other"}), accessTokenType))
+	// A resource only another registration lists is not this token's.
+	a.resources["other"] = []string{"https://other.example.test/mcp"}
+	checkRefused("another registration's resource", signed(with(claims, "aud", "https://other.example.test/mcp"), accessTokenType))
+	if _, err := a.VerifyAccessToken(signed(with(claims, "wag", map[string]string{"registration": "agents", "agent_id": "agent-1"}), accessTokenType)); err != nil {
+		t.Errorf("its own registration's resource: %v", err)
+	}
 	checkRefused("tampered", good[:len(good)-4]+"AAAA")
 	foreign := testAuthority(t, issuer, nil, &now, deployAgent)
 	checkRefused("another key", accessToken(t, foreign, issuer, devauth.Grant{}))

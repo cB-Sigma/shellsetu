@@ -75,7 +75,7 @@ func realIssuerImage(name string) string {
 // address in it replaced by relay.
 func guideBlock(t *testing.T, heading, relay string) string {
 	t.Helper()
-	guide, err := os.ReadFile("../../docs/GUIDE.md")
+	guide, err := os.ReadFile(guidePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,17 @@ func TestTheGUIDEsIssuerRecipesSetWhatTheRealIssuersTestUses(t *testing.T) {
 	}
 }
 
-// freePort is a TCP port on 127.0.0.1 that nothing listens on now.
+// guidePath is the GUIDE whose recipes are tried: docs/GUIDE.md, or SHELLSETU_GUIDE (a changed copy, to see that the
+// test fails when a recipe loses a binding).
+func guidePath() string {
+	if changed := os.Getenv("SHELLSETU_GUIDE"); changed != "" {
+		return changed
+	}
+	return "../../docs/GUIDE.md"
+}
+
+// freePort is a TCP port on 127.0.0.1 that nothing listens on now (startIssuer tries again when something takes it
+// before the issuer does).
 func freePort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -128,38 +138,72 @@ func docker(t *testing.T, stdin string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// startContainer starts image on the host's network with env and args, removed when the test ends.
-func startContainer(t *testing.T, image string, env []string, args ...string) string {
-	t.Helper()
-	run := []string{"run", "-d", "--network", "host"}
-	for _, e := range env {
-		run = append(run, "-e", e)
-	}
-	id := docker(t, "", append(append(run, image), args...)...)
-	t.Cleanup(func() {
-		if t.Failed() {
-			logs, _ := exec.Command("docker", "logs", "--tail", "40", id).CombinedOutput()
-			t.Logf("%s's log:\n%s", image, logs)
-		}
-		_ = exec.Command("docker", "rm", "-f", "-v", id).Run()
-	})
-	return id
+// realIssuer is how one issuer's container starts: its image, environment and health URL for a port.
+type realIssuer struct {
+	name   string
+	env    func(port int) []string
+	health func(port int) string
+	client *http.Client
 }
 
-// waitForIssuer asks url until it answers below 500 or the wait is over.
-func waitForIssuer(t *testing.T, client *http.Client, url string) {
+// startIssuer starts the issuer's container on the host's network on a free port, again on another one (three tries)
+// when something else took the port first, and answers its name and port. Each container is named, and its removal
+// is set before it is created, so that none is left behind, started or not.
+func startIssuer(t *testing.T, issuer realIssuer) (string, int) {
+	t.Helper()
+	for try := 0; try < 3; try++ {
+		port := freePort(t)
+		name := fmt.Sprintf("shellsetu-wag-%s-%d-%d", issuer.name, os.Getpid(), port)
+		t.Cleanup(func() { removeContainer(t, name) })
+		run := []string{"run", "-d", "--name", name, "--network", "host"}
+		for _, e := range issuer.env(port) {
+			run = append(run, "-e", e)
+		}
+		docker(t, "", append(run, realIssuerImage(issuer.name))...)
+		if waitForIssuer(t, issuer.client, issuer.health(port), name) {
+			return name, port
+		}
+		if logs := containerLog(name); !strings.Contains(logs, "address already in use") {
+			t.Fatalf("%s stopped:\n%s", issuer.name, logs)
+		}
+	}
+	t.Fatalf("%s found no free port", issuer.name)
+	return "", 0
+}
+
+// removeContainer removes the container called name, if there is one, with its log first when the test failed.
+func removeContainer(t *testing.T, name string) {
+	if t.Failed() {
+		t.Logf("%s's log:\n%s", name, containerLog(name))
+	}
+	_ = exec.Command("docker", "rm", "-f", "-v", name).Run()
+}
+
+// containerLog is the end of the container's log.
+func containerLog(name string) string {
+	logs, _ := exec.Command("docker", "logs", "--tail", "40", name).CombinedOutput()
+	return string(logs)
+}
+
+// waitForIssuer asks url until it answers below 500, and reports whether it did; false when the container stopped.
+// The wait being over ends the test.
+func waitForIssuer(t *testing.T, client *http.Client, url, name string) bool {
 	t.Helper()
 	deadline := time.Now().Add(realIssuerWait)
 	for time.Now().Before(deadline) {
 		if response, err := client.Get(url); err == nil {
 			response.Body.Close()
 			if response.StatusCode < 500 {
-				return
+				return true
 			}
+		}
+		if running, _ := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", name).Output(); strings.TrimSpace(string(running)) != "true" {
+			return false
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	t.Fatalf("%s did not answer in %s", url, realIssuerWait)
+	return false
 }
 
 // relayListener is where the relay of a real issuer's test serves: its address is the relay's issuer identifier,
@@ -188,10 +232,12 @@ func TestRealWAGIssuers(t *testing.T) {
 
 // checkRealVault sets Vault (or OpenBao) up as the GUIDE says, and has the relay sign an agent's certificate there.
 func checkRealVault(t *testing.T, v vaultLike) {
-	port := freePort(t)
+	id, port := startIssuer(t, realIssuer{name: v.name, client: http.DefaultClient,
+		env: func(port int) []string {
+			return []string{v.env + "_DEV_ROOT_TOKEN_ID=root", fmt.Sprintf("%s_DEV_LISTEN_ADDRESS=127.0.0.1:%d", v.env, port), "SKIP_SETCAP=1"}
+		},
+		health: func(port int) string { return fmt.Sprintf("http://127.0.0.1:%d/v1/sys/health", port) }})
 	addr := fmt.Sprintf("http://127.0.0.1:%d", port)
-	id := startContainer(t, realIssuerImage(v.name), []string{v.env + "_DEV_ROOT_TOKEN_ID=root", v.env + "_DEV_LISTEN_ADDRESS=127.0.0.1:" + fmt.Sprint(port), "SKIP_SETCAP=1"})
-	waitForIssuer(t, http.DefaultClient, addr+"/v1/sys/health")
 	perAgent := func(principal string) certs.Issuer {
 		return certs.NewVault(certs.VaultOptions{Name: v.name, Addr: addr, JWTMount: guideVaultMount, JWTRole: guideVaultRole,
 			SignPath: guideVaultSignPath, Principals: principal, KeyIDFromUser: true})
@@ -247,24 +293,33 @@ func vaultLogin(t *testing.T, addr, jwt string) (int, string) {
 // principal the token names.
 func checkVaultRefuses(t *testing.T, w *agentWorld, addr, accessToken string, perAgent func(string) certs.Issuer) {
 	t.Helper()
-	for name, jwt := range map[string]string{
-		"the agent's access token":         accessToken,
-		"a person's token":                 personToken(t),
-		"a login token for root":           w.loginToken(t, "root"),
-		"a login token for another prefix": w.loginToken(t, "deploy"),
-	} {
+	for name, jwt := range w.refusedTokens(t, accessToken) {
 		if status, token := vaultLogin(t, addr, jwt); status == http.StatusOK || token != "" {
 			t.Errorf("%s logged in on the agents' role: %d", name, status)
 		}
 	}
-	if status, _ := vaultLogin(t, addr, w.loginToken(t, "agent-deploy")); status != http.StatusOK {
-		t.Fatalf("the relay's own login token was refused: %d", status)
+	for name, jwt := range map[string]string{"the relay's login token": w.loginToken(t, "agent-deploy"), "a relay-signed token with every binding": w.relaySigned(t, nil)} {
+		if status, _ := vaultLogin(t, addr, jwt); status != http.StatusOK {
+			t.Fatalf("%s was refused: %d", name, status)
+		}
 	}
 	for _, asked := range []string{"agent-backup", "agent-deploy,agent-backup", "root"} {
 		if _, err := perAgent(asked).Sign(context.Background(), w.signingRequest(t, "agent-deploy")); err == nil {
 			t.Errorf("%s was signed with a login token for agent-deploy", asked)
 		}
 	}
+}
+
+// refusedTokens are the tokens an issuer's agents' path must refuse: the agent's access token, a person's token, the
+// relay's login tokens for principals that are not agents', and relay-signed tokens that each lack one binding.
+func (w *agentWorld) refusedTokens(t *testing.T, accessToken string) map[string]string {
+	t.Helper()
+	refused := w.unboundTokens(t)
+	refused["the agent's access token"] = accessToken
+	refused["a person's token"] = personToken(t)
+	refused["a login token for root"] = w.loginToken(t, "root")
+	refused["a login token for another prefix"] = w.loginToken(t, "deploy")
+	return refused
 }
 
 // loginToken is the relay's login token for its agent deploy, naming principal.
@@ -285,15 +340,45 @@ func (w *agentWorld) signingRequest(t *testing.T, principal string) certs.Reques
 	return certs.Request{PublicKey: key, User: agentauth.SubjectPrefix + "deploy", IDToken: w.loginToken(t, principal), TokenExpires: time.Now().Add(time.Minute)}
 }
 
-// personToken is a person's token as another issuer signs it, with every claim of the relay's login token.
-func personToken(t *testing.T) string {
+// relaySigned is a token signed by the relay's own key, as its login token for agent-deploy is, with changes (a nil
+// value removes the claim): what the issuers' bindings on token_use, sub and principal alone must refuse.
+func (w *agentWorld) relaySigned(t *testing.T, changes map[string]any) string {
 	t.Helper()
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	keys, ok := w.authority.JWKS()
+	if !ok {
+		t.Fatal("the relay's key is not ready")
+	}
+	jti := make([]byte, 12)
+	_, _ = rand.Read(jti)
 	now := time.Now().Unix()
-	header, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": "JWT", "kid": "person"})
-	claims, _ := json.Marshal(map[string]any{"iss": "https://login.example.test", "sub": "wag:alice", "aud": guideAudience, "iat": now,
-		"nbf": now, "exp": now + 60, "jti": "person-1", "token_use": agentauth.IssuerTokenUse, "principal": "agent-deploy", "email": "alice@example.test"})
-	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	claims := map[string]any{"iss": w.relay, "sub": agentauth.SubjectPrefix + "deploy", "aud": guideAudience, "iat": now, "nbf": now, "exp": now + 60,
+		"jti": base64.RawURLEncoding.EncodeToString(jti), "token_use": agentauth.IssuerTokenUse, "principal": "agent-deploy", "registration": "agents"}
+	for name, value := range changes {
+		if value == nil {
+			delete(claims, name)
+			continue
+		}
+		claims[name] = value
+	}
+	return signES256(t, w.signingKey, keys["keys"].([]map[string]string)[0]["kid"], claims)
+}
+
+// unboundTokens are the relay-signed tokens that each lack one of the bindings the GUIDE's recipes make.
+func (w *agentWorld) unboundTokens(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"a relay-signed token without token_use":          w.relaySigned(t, map[string]any{"token_use": nil}),
+		"a relay-signed token whose sub is not wag:":      w.relaySigned(t, map[string]any{"sub": "deploy"}),
+		"a relay-signed token for a principal not agent-": w.relaySigned(t, map[string]any{"principal": "deploy"}),
+	}
+}
+
+// signES256 is claims as a JWT signed with key under kid.
+func signES256(t *testing.T, key *ecdsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	header, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": "JWT", "kid": kid})
+	payload, _ := json.Marshal(claims)
+	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
 	digest := sha256.Sum256([]byte(input))
 	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
 	if err != nil {
@@ -303,15 +388,26 @@ func personToken(t *testing.T) string {
 	return input + "." + base64.RawURLEncoding.EncodeToString(signature)
 }
 
+// personToken is a person's token as another issuer signs it, with every claim of the relay's login token.
+func personToken(t *testing.T) string {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	now := time.Now().Unix()
+	return signES256(t, key, "person", map[string]any{"iss": "https://login.example.test", "sub": "wag:alice", "aud": guideAudience, "iat": now,
+		"nbf": now, "exp": now + 60, "jti": "person-1", "token_use": agentauth.IssuerTokenUse, "principal": "agent-deploy", "email": "alice@example.test"})
+}
+
 // checkRealStepCA sets a step-ca up, adds the agents' provisioner as the GUIDE says, and has the relay sign an
 // agent's certificate there.
 func checkRealStepCA(t *testing.T) {
-	port := freePort(t)
-	addr := fmt.Sprintf("https://127.0.0.1:%d", port)
-	id := startContainer(t, realIssuerImage(config.IssuerStepCA), []string{"DOCKER_STEPCA_INIT_NAME=shellsetu-test",
-		"DOCKER_STEPCA_INIT_DNS_NAMES=localhost,127.0.0.1", "DOCKER_STEPCA_INIT_SSH=true", fmt.Sprintf("DOCKER_STEPCA_INIT_ADDRESS=127.0.0.1:%d", port)})
 	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} // #nosec G402 -- only to see that the test's own step-ca is up; signing pins its root.
-	waitForIssuer(t, insecure, addr+"/health")
+	id, port := startIssuer(t, realIssuer{name: config.IssuerStepCA, client: insecure,
+		env: func(port int) []string {
+			return []string{"DOCKER_STEPCA_INIT_NAME=shellsetu-test", "DOCKER_STEPCA_INIT_DNS_NAMES=localhost,127.0.0.1", "DOCKER_STEPCA_INIT_SSH=true",
+				fmt.Sprintf("DOCKER_STEPCA_INIT_ADDRESS=127.0.0.1:%d", port)}
+		},
+		health: func(port int) string { return fmt.Sprintf("https://127.0.0.1:%d/health", port) }})
+	addr := fmt.Sprintf("https://127.0.0.1:%d", port)
 	fingerprint := docker(t, "", "exec", id, "step", "certificate", "fingerprint", "/home/step/certs/root_ca.crt")
 	perAgent := func(principal string) certs.Issuer {
 		return certs.NewStepCA(certs.StepCAOptions{URL: addr, Provisioner: guideProvisioner, RootFingerprint: fingerprint, Principals: principals(principal)})
@@ -320,7 +416,9 @@ func checkRealStepCA(t *testing.T) {
 	recipe := guideBlock(t, "The agents' provisioner in step-ca", w.server.URL)
 	docker(t, recipe, "exec", "-i", "-w", "/home/step", id, "bash", "-eu")
 	docker(t, "", "restart", id)
-	waitForIssuer(t, insecure, addr+"/health")
+	if !waitForIssuer(t, insecure, addr+"/health", id) {
+		t.Fatalf("step-ca did not start again:\n%s", containerLog(id))
+	}
 
 	token := w.tokenFor(t, "agent-1")
 	checkAgentCertificate(t, w, token)
@@ -333,15 +431,13 @@ func checkStepCARefuses(t *testing.T, w *agentWorld, accessToken string, perAgen
 	t.Helper()
 	public, _, _ := ed25519.GenerateKey(rand.Reader)
 	key, _ := ssh.NewPublicKey(public)
-	for name, jwt := range map[string]string{
-		"the agent's access token":         accessToken,
-		"a person's token":                 personToken(t),
-		"a login token for root":           w.loginToken(t, "root"),
-		"a login token for another prefix": w.loginToken(t, "deploy"),
-	} {
+	for name, jwt := range w.refusedTokens(t, accessToken) {
 		if _, err := perAgent("agent-deploy").Sign(context.Background(), certs.Request{PublicKey: key, User: "wag:deploy", IDToken: jwt}); err == nil {
 			t.Errorf("%s was taken by the agents' provisioner", name)
 		}
+	}
+	if _, err := perAgent("agent-deploy").Sign(context.Background(), certs.Request{PublicKey: key, User: "wag:deploy", IDToken: w.relaySigned(t, nil)}); err != nil {
+		t.Fatalf("a relay-signed token with every binding was refused: %v", err)
 	}
 	signed, err := perAgent("root").Sign(context.Background(), w.signingRequest(t, "agent-deploy"))
 	if err == nil && strings.Join(signed.ValidPrincipals, ",") != "agent-deploy" {

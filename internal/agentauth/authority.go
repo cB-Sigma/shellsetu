@@ -47,10 +47,13 @@ const (
 	messageRefused = "WAG refused"
 	// keyRegistration names the matched issuer registration, in the log and in the access token's wag claim.
 	keyRegistration = "registration"
-	keyAgentID      = "agent_id"
-	keySubject      = "subject"
-	keyWorkspace    = "workspace"
-	keyTenant       = "tenant"
+	// logCause and logReason are the refusal log's fields (docs/LOGS.md, "WAG refused").
+	logCause     = "cause"
+	logReason    = "reason"
+	keyAgentID   = "agent_id"
+	keySubject   = "subject"
+	keyWorkspace = "workspace"
+	keyTenant    = "tenant"
 	// replayCapacity bounds the grant identifiers remembered in memory.
 	replayCapacity = 200_000
 	// keyRetry is how often a key service's public key is asked for until it answers.
@@ -62,7 +65,8 @@ type Authority struct {
 	issuer    string
 	perMinute int
 	agents    []config.WAGAgent
-	resources []string
+	// resources are the resources each registration lists, by its id: an access token's only audiences.
+	resources map[string][]string
 	lifetime  time.Duration
 	validator *wag.Validator
 	signer    signer
@@ -99,7 +103,7 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 		return nil, fmt.Errorf("WAG_CONFIG: %w", err)
 	}
 	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator,
-		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: config.ListedResources(cfg.Registrations)}
+		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: config.RegistrationResources(cfg.Registrations)}
 	if err := a.useKey(cfg.SigningKey, opt); err != nil {
 		return nil, err
 	}
@@ -200,7 +204,7 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 	}
 	token, err := a.issue(ctx, grant, agent.Name, resource, scopes)
 	if err != nil {
-		a.logger.Error("a WAG was accepted but no access token could be signed", keyRegistration, grant.Registration, "cause", err.Error())
+		a.logger.Error("a WAG was accepted but no access token could be signed", keyRegistration, grant.Registration, logCause, err.Error())
 		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal,
 			Description: "the access token could not be signed; the grant has been used, so present a new one", Err: err}
 	}
@@ -213,7 +217,7 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 // RefuseRequest logs a token request refused before its grant was looked at (a malformed request), as a grant's
 // refusal is logged: the OAuth error and why, never the request.
 func (a *Authority) RefuseRequest(code, description string) {
-	a.logger.Info(messageRefused, "error", code, "reason", "request_invalid", "actor", string(wag.ActorPlatform), "cause", description)
+	a.logger.Info(messageRefused, "error", code, logReason, "request_invalid", "actor", string(wag.ActorPlatform), logCause, description)
 }
 
 // httpsResource reports whether resource is an absolute https URI without a fragment (RFC 8707), naming a host.
@@ -226,12 +230,12 @@ func httpsResource(resource string) bool {
 func (a *Authority) logRefusal(err error) {
 	refusal := wag.AsError(err)
 	if refusal == nil {
-		a.logger.Info(messageRefused, "reason", "internal")
+		a.logger.Info(messageRefused, logReason, "internal")
 		return
 	}
-	fields := []any{"error", refusal.Code, "reason", string(refusal.Reason), "actor", string(refusal.Actor)}
+	fields := []any{"error", refusal.Code, logReason, string(refusal.Reason), "actor", string(refusal.Actor)}
 	if refusal.Err != nil {
-		fields = append(fields, "cause", refusal.Err.Error())
+		fields = append(fields, logCause, refusal.Err.Error())
 	}
 	a.logger.Info(messageRefused, fields...)
 }

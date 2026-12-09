@@ -43,11 +43,14 @@ func (refuseEveryone) Known() (oidc.Metadata, bool)                    { return 
 // agentWorld is a relay with sign-in, the agent policy (web-* and db-1), WAG with two mapped agents (deploy: web-*;
 // backup: db-1 and web-2), and the agents' certificate path of issuers.
 type agentWorld struct {
-	issuer    *devauth.WAGIssuer
-	authority *agentauth.Authority
-	access    *Access
-	server    *httptest.Server
-	logs      *syncBuffer
+	// relay is the relay's issuer identifier, and signingKey its key (in memory).
+	relay      string
+	signingKey *ecdsa.PrivateKey
+	issuer     *devauth.WAGIssuer
+	authority  *agentauth.Authority
+	access     *Access
+	server     *httptest.Server
+	logs       *syncBuffer
 }
 
 // agentSettings is the WAG configuration of the agent world.
@@ -132,7 +135,7 @@ func startAgentWorld(t *testing.T, options agentWorldOptions) *agentWorld {
 	}
 	server.Start()
 	t.Cleanup(server.Close)
-	return &agentWorld{issuer: issuer, authority: authority, access: access, server: server, logs: logs}
+	return &agentWorld{relay: relay, signingKey: settings.SigningKey.Private.Key(), issuer: issuer, authority: authority, access: access, server: server, logs: logs}
 }
 
 // localAgentCA is the relay's own CA in memory, signing one principal.
@@ -293,13 +296,23 @@ func (personNamed) Known() (oidc.Metadata, bool)                    { return oid
 
 func TestAPersonCannotPassForARelayAgent(t *testing.T) {
 	w := newAgentWorld(t, agentSettings, nil, "")
-	for _, name := range []string{"wag:deploy", "WAG:deploy"} {
+	lookalikes := []string{"wag:deploy", "WAG:deploy", "\uff57ag:deploy", "wag\uff1adeploy", "\u200bwag:deploy", "  wag:deploy", "alice\u200d"}
+	for _, name := range lookalikes {
 		w.access.Verifier = personNamed{user: name}
-		if status, body := w.call(t, http.MethodGet, "/api/v1/targets", "a-person's-token", nil); status != http.StatusForbidden || body["code"] != codeUserNameReserved {
-			t.Errorf("%s: %d %v", name, status, body)
-		}
-		if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", agentKeyBody(t)); status != http.StatusForbidden || body["code"] != codeUserNameReserved {
-			t.Errorf("%s, a certificate: %d %v", name, status, body)
+		for route, call := range map[string]func() (int, map[string]any){
+			"targets": func() (int, map[string]any) {
+				return w.call(t, http.MethodGet, "/api/v1/targets", "a-person's-token", nil)
+			},
+			"certificate": func() (int, map[string]any) {
+				return w.call(t, http.MethodPost, certificatesPath, "a-person's-token", agentKeyBody(t))
+			},
+			"ticket": func() (int, map[string]any) {
+				return w.call(t, http.MethodPost, relayPath+"/tickets", "a-person's-token", map[string]string{"target": "web-1"})
+			},
+		} {
+			if status, body := call(); status != http.StatusForbidden || body["code"] != codeUserNameReserved {
+				t.Errorf("%q, %s: %d %v", name, route, status, body)
+			}
 		}
 	}
 	if !strings.Contains(w.logs.String(), `msg="sign-in refused: the name is reserved for agents"`) {
@@ -308,6 +321,29 @@ func TestAPersonCannotPassForARelayAgent(t *testing.T) {
 	w.access.Verifier = personNamed{user: "alice"}
 	if status, body := w.call(t, http.MethodGet, "/api/v1/targets", "a-person's-token", nil); status != http.StatusOK {
 		t.Errorf("alice: %d %v", status, body)
+	}
+	// Without WAG no name is reserved.
+	off := httptest.NewServer(NewRouter(Deps{Logger: newLogger(w.logs), Relay: NewRelay(newLogger(w.logs), nil, 8, nil),
+		Access: &Access{Verifier: personNamed{user: "wag:deploy"}}}))
+	t.Cleanup(off.Close)
+	req, _ := http.NewRequest(http.MethodGet, off.URL+"/api/v1/targets", http.NoBody)
+	req.Header.Set("Authorization", "Bearer a-person's-token")
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("WAG off: %d", response.StatusCode)
+	}
+}
+
+func TestANameIsAnAgentsLookalikeOnlyWhenItReadsAsOne(t *testing.T) {
+	for name, want := range map[string]bool{"wag:deploy": true, "\uff37\uff21\uff27\uff1adeploy": true, "\u2060wag:x": true, "\twag:x": true,
+		"alice": false, "wagner": false, "wag-deploy": false, "alice@example.com": false, "j\u00f6rg": false} {
+		if got := agentLookalike(name); got != want {
+			t.Errorf("%q: %v", name, got)
+		}
 	}
 }
 

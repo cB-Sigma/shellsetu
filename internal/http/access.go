@@ -15,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/cb-sigma/shellsetu/internal/accessapi"
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
@@ -426,11 +429,22 @@ func (r *Relay) signedIn(w http.ResponseWriter, req *http.Request) (accessapi.Pe
 // codeUserNameReserved refuses a person whose sign-in name is one the relay's agents are known by.
 const codeUserNameReserved = "user_name_reserved"
 
-// reservedForAgents refuses, while WAG is on, a person whose sign-in name starts with "wag:": the relay's agents are
+// agentLookalike: name reads as one of the relay's agents' names. It is folded first (NFKC: full-width letters and
+// colons become plain ones), and a name with a format character (a zero-width one, a direction mark) passes for
+// whatever it looks like, so it is taken as one too; then leading space is dropped and case ignored.
+func agentLookalike(name string) bool {
+	if strings.IndexFunc(name, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) >= 0 {
+		return true
+	}
+	folded := strings.ToLower(strings.TrimSpace(norm.NFKC.String(name)))
+	return strings.HasPrefix(folded, agentauth.SubjectPrefix)
+}
+
+// reservedForAgents refuses, while WAG is on, a person whose sign-in name starts with "wag:" (agentLookalike): the relay's agents are
 // known by such names in logs, events, limits and the certificates it vouches for, and a name a person can edit at
 // some issuers must never pass for one. It reports whether it refused, and has then answered.
 func (r *Relay) reservedForAgents(w http.ResponseWriter, who accessapi.Person) bool {
-	if r.wag == nil || !strings.HasPrefix(strings.ToLower(who.Email), agentauth.SubjectPrefix) {
+	if r.wag == nil || !agentLookalike(who.Email) {
 		return false
 	}
 	r.logger.Warn("sign-in refused: the name is reserved for agents", r.personFields(who)...)
