@@ -881,17 +881,33 @@ module.exports = {
 		};
 		const BIG = 50 * MiB;
 		// A transfer the test acts on while it runs (cancels it, closes its tab, switches away and back) is held on the
-		// server meanwhile: no SFTP request is answered until the step is done, so the transfer is still under way
-		// however fast this machine moves bytes. Without it, a fast transfer could end before the step, and the step
-		// then found no Cancel button, or no status bar badge to click.
-		const held = async step => {
-			fs.writeFileSync(env.dev.file("sftp-hold"), "");
+		// server from the moment the test sees it far enough along: the hold file is written inside the very probe that
+		// sees it, and from then on the server reads no new SFTP request. A request already being served is still
+		// answered, so the transfer may move on by those few (a fraction of a MiB, against tens of MiB still to go), but
+		// it cannot end while the steps that need it under way run, however fast this machine moves bytes. Without the
+		// hold, a fast transfer could end first, and the step then found no Cancel button, or no badge to click.
+		const holdFile = env.dev.file("sftp-hold");
+		const holdWhen = (what, test, timeout) =>
+			until(
+				what,
+				async () => {
+					if (!(await test())) return false;
+					fs.writeFileSync(holdFile, "");
+					return true;
+				},
+				timeout,
+				10,
+			);
+		/** Runs step while the transfer is held (holdWhen), and lets it go on afterwards, whatever happens. */
+		const whileHeld = async step => {
 			try {
 				return await step();
 			} finally {
-				fs.rmSync(env.dev.file("sftp-hold"), { force: true });
+				fs.rmSync(holdFile, { force: true });
 			}
 		};
+		/** The last transfer has moved more than bytes. */
+		const lastPast = bytes => () => page.evaluate(least => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > least, bytes);
 
 		await row("hello.txt").waitFor();
 		const picker = page.locator(".files-actions input[type=file]:not([webkitdirectory])");
@@ -959,16 +975,16 @@ module.exports = {
 			const downloading = page.waitForEvent("download");
 			await page.getByRole("button", { name: "Download selected" }).click();
 			const download = await downloading;
-			await until("some of it to arrive", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await held(() => page.getByRole("button", { name: "Cancel big-50.bin" }).click());
+			await holdWhen("some of it to arrive", lastPast(2 * MiB), 30000);
+			await whileHeld(() => page.getByRole("button", { name: "Cancel big-50.bin" }).click());
 			await finished("big-50.bin", "cancelled");
 			assert((await download.failure()) !== null, "the browser's download finished although it was cancelled");
 		});
 		await check("cancelling an upload mid-way; the partial file can be removed", async () => {
 			const second = make("cancel-me.bin", BIG);
 			await picker.setInputFiles(second.file);
-			await until("some of it to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await held(() => page.getByRole("button", { name: "Cancel cancel-me.bin" }).click());
+			await holdWhen("some of it to be sent", lastPast(2 * MiB), 30000);
+			await whileHeld(() => page.getByRole("button", { name: "Cancel cancel-me.bin" }).click());
 			await finished("cancel-me.bin", "cancelled");
 			const partial = path.join(root, "cancel-me.bin");
 			assert(fs.existsSync(partial) && fs.statSync(partial).size < BIG, "expected a partial file on the server");
@@ -983,8 +999,8 @@ module.exports = {
 			const rows = transfer("again.bin");
 			const partialButtons = () => rows.getByRole("button", { name: "Delete the partial file" }).count();
 			await picker.setInputFiles(again.file);
-			await until("some of it to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await held(() => page.getByRole("button", { name: "Cancel again.bin" }).click());
+			await holdWhen("some of it to be sent", lastPast(2 * MiB), 30000);
+			await whileHeld(() => page.getByRole("button", { name: "Cancel again.bin" }).click());
 			await finished("again.bin", "cancelled");
 			assert((await partialButtons()) === 1, "the cancelled upload does not offer to delete its partial file");
 			const left = fs.statSync(remote).size;
@@ -1002,8 +1018,8 @@ module.exports = {
 			// A partial file that changed on the server by other means is recognised when asked to delete it.
 			await picker.setInputFiles(again.file);
 			await page.locator("dialog").getByRole("button", { name: "Replace" }).click();
-			await until("some of the third to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await held(() => page.getByRole("button", { name: "Cancel again.bin" }).click());
+			await holdWhen("some of the third to be sent", lastPast(2 * MiB), 30000);
+			await whileHeld(() => page.getByRole("button", { name: "Cancel again.bin" }).click());
 			await finished("again.bin", "cancelled");
 			fs.writeFileSync(remote, Buffer.alloc(BIG + 5, 7));
 			await rows.getByRole("button", { name: "Delete the partial file" }).click();
@@ -1017,10 +1033,10 @@ module.exports = {
 		await check("three transfers run at once and survive switching tabs", async () => {
 			const files = [make("par-1.bin", 24 * MiB), make("par-2.bin", 24 * MiB), make("par-3.bin", 24 * MiB), make("par-4.bin", 2 * MiB)];
 			await picker.setInputFiles(files.map(f => f.file));
-			await until("three active transfers", () => page.evaluate(() => window.shellSetuDebug.transfers().filter(item => item.status === "active").length === 3), 20000, 10);
+			await holdWhen("three active transfers", () => page.evaluate(() => window.shellSetuDebug.transfers().filter(item => item.status === "active").length === 3), 20000);
 			const busy = app.tab("files", "dev");
 			// Held while the test looks at them, goes to another tab and comes back by the status bar: all three still run.
-			await held(async () => {
+			await whileHeld(async () => {
 				assert((await status("par-4.bin")) === "queued", "the fourth transfer did not wait its turn");
 				assert(/3 transfers|4 transfers/.test(await app.statusBar()), `the status bar does not count the transfers: ${await app.statusBar()}`);
 				await app.shot("11-three-transfers");
@@ -1043,10 +1059,10 @@ module.exports = {
 		await check("closing a Files tab asks first, and says what stops", async () => {
 			const again = make("closing.bin", BIG);
 			await picker.setInputFiles(again.file);
-			await until("some of it to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 1024 * 1024), 30000, 10);
+			await holdWhen("some of it to be sent", lastPast(MiB), 30000);
 			const question = page.locator("dialog", { hasText: "Close the files on dev?" });
 			// Held from the question until it is cancelled: the transfer is in progress for all of it.
-			await held(async () => {
+			await whileHeld(async () => {
 				await page.getByRole("button", { name: "Close files dev" }).click();
 				await question.waitFor();
 				assert(/The transfer in progress is stopped/.test(await question.innerText()), `the question reads: ${await question.innerText()}`);

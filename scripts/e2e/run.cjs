@@ -48,13 +48,17 @@ async function check(name, run) {
 	return ok;
 }
 
+// The development server most groups use, by its name in the relay's list.
+const DEV = "dev";
+
 async function main() {
 	const work = fs.mkdtempSync(path.join(os.tmpdir(), "shellsetu-e2e-"));
 	const env = { work, browser: null, base: "", servers: [], numbers };
 
 	// Two SSH servers that accept the same identity (one CA, one user key) and present different host keys.
 	// Its SFTP pauses while dev/sftp-hold exists (devsshd -sftp-hold): the transfers group holds a transfer it acts on.
-	const dev = new DevSSHD({ port: await freePort(), credentials: path.join(work, "dev"), root: path.join(work, "dev-root"), extra: ["-sftp-hold", path.join(work, "dev", "sftp-hold")] });
+	const devCredentials = path.join(work, DEV);
+	const dev = new DevSSHD({ port: await freePort(), credentials: devCredentials, root: path.join(work, "dev-root"), extra: ["-sftp-hold", path.join(devCredentials, "sftp-hold")] });
 	// `other` signs its certificate for the user "deploy": the same key signs in there under another name.
 	const other = new DevSSHD({ port: await freePort(), credentials: path.join(work, "other"), root: path.join(work, "other-root"), user: "deploy" });
 	for (const server of [dev, other]) fs.mkdirSync(server.root, { recursive: true });
@@ -206,7 +210,7 @@ async function main() {
 	env.connected = async options => {
 		const app = await env.open(options);
 		await app.importIdentity(dev.file("id_ed25519"), dev.file("id_ed25519-cert.pub"));
-		await app.connect("dev");
+		await app.connect(DEV);
 		await app.waitTerminal(/devsshd\$ $/);
 		return app;
 	};
@@ -215,7 +219,7 @@ async function main() {
 	env.filesTab = async options => {
 		const app = await env.open(options);
 		await app.importIdentity(dev.file("id_ed25519"), dev.file("id_ed25519-cert.pub"));
-		await app.openFiles("dev");
+		await app.openFiles(DEV);
 		return app;
 	};
 

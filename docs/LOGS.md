@@ -187,8 +187,9 @@ session pinned to them, when the ticket (or, without sign-in, the WebSocket) is 
 
 WARN. For a listed server opened on a port of the person's choosing, a known server on that port (GUIDE.md, "A listed
 server on a port of your choosing") is named by a host name that could not be resolved within 5 seconds (10 for all
-of them) for a reason that may pass (a timeout, SERVFAIL for either address family; a name that does not exist, or
-has no address of one family, is no reason). It might be the same host, so the port
+of them) for a reason that may pass (a timeout, SERVFAIL for either address family, including one hidden behind the
+other family's "no data", which a second lookup per family finds; a name that does not exist, or has no address of
+one family, in DNS or the hosts file, is no reason). It might be the same host, so the port
 is refused for now: 503 `access_unavailable`. Nothing about the person is logged.
 
 | Field | Type | Personal data | Meaning |

@@ -451,7 +451,11 @@ stable contract for other sites, with examples for a portal button: [docs/DEEP_L
     where one address family (A or AAAA) could not be asked counts as no answer. One that does not exist (NXDOMAIN)
     cannot be this host, and a family the name has no address of (NODATA) is no failure; one that could not be
     resolved for another reason (a timeout, SERVFAIL, either family) might be, so the chosen port is refused for now
-    with 503 `access_unavailable` ("try again") and logged as `chosen port known server unresolved`.
+    with 503 `access_unavailable` ("try again") and logged as `chosen port known server unresolved`. A name is looked
+    up once for both families, as dialling it would (the hosts file, and the search list as far as the first name
+    with an address); only when that says the name does not exist is each family asked again apart, because the
+    combined answer can then hide one family's SERVFAIL behind the other's NODATA. A name the hosts file gives one
+    family only is that family's address, as when dialling.
     Without sign-in the page's probe, which is not counted toward the limit, resolves no name; the WebSocket does. A server the access service did not list for this person is not known to the relay: the access
     service's session report carries the port dialled, and the service must refuse it there
     ([docs/ACCESS_SERVICE.md](ACCESS_SERVICE.md), 1.6.0).
