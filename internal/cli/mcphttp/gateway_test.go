@@ -103,3 +103,59 @@ func TestGatewaySettingsAreChecked(t *testing.T) {
 		t.Errorf("RFC 8414 address: %s", got)
 	}
 }
+
+// gatewayWorldWith is the service with --gateway against a stand-in whose metadata says metadata (nil: its own).
+func gatewayWorldWith(t *testing.T, metadata func(issuer string) map[string]any) (*world, *devauth.Gateway) {
+	t.Helper()
+	server := httptest.NewUnstartedServer(nil)
+	gateway, _ := devauth.NewGateway("http://"+server.Listener.Addr().String(), true)
+	mux := http.NewServeMux()
+	mux.Handle("/", gateway.Handler())
+	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(metadata(gateway.Issuer))
+	})
+	server.Config.Handler = mux
+	server.Start()
+	t.Cleanup(server.Close)
+	w := newWorld(t, func(s *Settings) { s.Gateway, s.AuthorizationServer = true, gateway.Issuer })
+	return w, gateway
+}
+
+func TestTheGatewaysMetadataMustNameItAndItsOwnKeys(t *testing.T) {
+	for name, metadata := range map[string]func(string) map[string]any{
+		"another issuer": func(issuer string) map[string]any {
+			return map[string]any{"issuer": "https://other.example.test", "jwks_uri": issuer + "/jwks.json"}
+		},
+		"keys on another origin": func(string) map[string]any { return map[string]any{"jwks_uri": "http://192.0.2.1/jwks.json"} },
+		"keys on another scheme": func(issuer string) map[string]any {
+			return map[string]any{"jwks_uri": strings.Replace(issuer, "http:", "https:", 1) + "/jwks.json"}
+		},
+	} {
+		w, gateway := gatewayWorldWith(t, func(issuer string) map[string]any {
+			m := metadata(issuer)
+			if _, ok := m["issuer"]; !ok {
+				m["issuer"] = issuer
+			}
+			return m
+		})
+		token, _ := gateway.AgentToken("managed", "agent-1", nil, devauth.GatewayToken{Audience: w.resource})
+		if response := w.post(t, "/mcp", token, nil); response.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d", name, response.StatusCode)
+		}
+	}
+}
+
+func TestTheTokensAlgorithmMustBeItsKeys(t *testing.T) {
+	w, gateway := gatewayWorld(t, true)
+	token, _ := gateway.AgentToken("managed", "agent-1", nil, devauth.GatewayToken{Audience: w.resource, Header: map[string]any{"alg": "ES256"}})
+	if response := w.post(t, "/mcp", token, nil); response.StatusCode != http.StatusUnauthorized {
+		t.Errorf("an EdDSA signature that says ES256: %d", response.StatusCode)
+	}
+	ed := jsonWebKey{KeyType: "OKP", Curve: "Ed25519", X: strings.Repeat("A", 43), KeyID: "k"}
+	if _, ok := ed.public(false); ok {
+		t.Error("an EdDSA key was taken without --gateway")
+	}
+	if _, ok := ed.public(true); !ok {
+		t.Error("an EdDSA key was refused with --gateway")
+	}
+}

@@ -141,8 +141,14 @@ func (a *Authority) IsAccessToken(token string) bool {
 // agent_id, sub, workspace, tenant), so a name given to another agent does not take the earlier one's tokens.
 // Anything else is ErrNotAnAccessToken.
 func (a *Authority) VerifyAccessToken(token string) (Agent, error) {
+	return a.VerifyAgent(context.Background(), token)
+}
+
+// VerifyAgent is VerifyAccessToken, waiting on ctx for the gateway's keys in gateway mode (ErrKeysUnavailable when
+// they cannot be read).
+func (a *Authority) VerifyAgent(ctx context.Context, token string) (Agent, error) {
 	if a.gateway != nil {
-		return a.gatewayAgent(token)
+		return a.gatewayAgent(ctx, token)
 	}
 	claims, err := a.verifiedClaims(token)
 	if err != nil || claims.Act != nil || !slices.Contains(a.resources[claims.WAG[keyRegistration]], claims.Audience) {

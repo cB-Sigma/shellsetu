@@ -86,6 +86,7 @@ Managed Agents or Claude Tag. See [AI agents with WAG](../terminal-and-agents/wa
 | `WAG_GATEWAY_CONFIG` | unset | JSON file: `agents` (as in `WAG_CONFIG`) and `people` (gateway `user` to `relay_user`) |
 | `WAG_GATEWAY_LOGIN_KEY` | unset | **secret** (a file) or a key service: signs only the relay's login tokens for Vault, OpenBao or step-ca; never a key the gateway publishes |
 | `WAG_GATEWAY_SSH_SIGN` | `off` | `on`: the gateway signs certificates, within the relay's mapping |
+| `WAG_GATEWAY_SSH_EXTENSIONS`, `WAG_GATEWAY_SSH_CA_KEY` | `permit-pty`, unset | with the gateway signing: the only extensions its certificates may carry, and its CA's public key (recommended) |
 
 ## Certificates
 

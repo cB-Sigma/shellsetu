@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/url"
 	"slices"
+	"strings"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // WAGGateway is WAG through an external wag-gateway (WAG_ACCESS=gateway; docs/GUIDE.md, "WAG through wag-gateway"):
@@ -36,6 +39,11 @@ type WAGGateway struct {
 	// SSHSign has the gateway sign certificates (WAG_GATEWAY_SSH_SIGN=on): the relay forwards the access token to the
 	// gateway's /ssh/sign and checks what comes back against the mapping.
 	SSHSign bool
+	// SSHExtensions are the only extensions a certificate from the gateway may carry (WAG_GATEWAY_SSH_EXTENSIONS,
+	// default permit-pty, as the relay's own CA grants); SSHCAKey, when set, is the only CA it may be signed by
+	// (WAG_GATEWAY_SSH_CA_KEY).
+	SSHExtensions []string
+	SSHCAKey      ssh.PublicKey
 }
 
 // GatewayPerson links a user of the gateway to a person of the relay's.
@@ -59,12 +67,15 @@ const (
 	keyGatewayConfig     = "WAG_GATEWAY_CONFIG"
 	keyGatewayLoginKey   = "WAG_GATEWAY_LOGIN_KEY"
 	keyGatewaySSHSign    = "WAG_GATEWAY_SSH_SIGN"
+	keyGatewaySSHExt     = "WAG_GATEWAY_SSH_EXTENSIONS"
+	keyGatewaySSHCA      = "WAG_GATEWAY_SSH_CA_KEY"
 	gatewayModeOff       = ": WAG through the gateway is off until it is fixed"
 	gatewayPeopleMembers = "people"
 )
 
 // gatewayKeys mean nothing without WAG_ACCESS=gateway.
-var gatewayKeys = []string{keyGatewayIssuer, keyGatewayJWKS, keyGatewayAudience, keyGatewayConfig, keyGatewayLoginKey, keyGatewaySSHSign}
+var gatewayKeys = []string{keyGatewayIssuer, keyGatewayJWKS, keyGatewayAudience, keyGatewayConfig, keyGatewayLoginKey, keyGatewaySSHSign,
+	keyGatewaySSHExt, keyGatewaySSHCA}
 
 // gatewayExclusive are the settings of the relay's own authorization server, which gateway mode never runs beside.
 var gatewayExclusive = []string{keyWAGConfig, keyIDJAGConfig, keyRelaySigningKey}
@@ -79,7 +90,9 @@ var (
 )
 
 // gatewayAsked: WAG_ACCESS=gateway.
-func (l *loader) gatewayAsked() bool { return l.text(keyWAGAccess) == wagAccessGateway }
+func (l *loader) gatewayAsked() bool {
+	return strings.ToLower(l.text(keyWAGAccess)) == wagAccessGateway
+}
 
 // gateway reads gateway mode's settings for cfg, whose sign-in, PUBLIC_HOST and agent policy are read already.
 func (l *loader) gateway(cfg Config) *WAGGateway {
@@ -91,6 +104,24 @@ func (l *loader) gateway(cfg Config) *WAGGateway {
 	}
 	problems := &problemList{}
 	gatewayNeeds(cfg, problems)
+	l.gatewayAlone(problems)
+	g := &WAGGateway{Issuer: l.gatewayHTTPS(keyGatewayIssuer, problems), JWKSURL: l.gatewayHTTPS(keyGatewayJWKS, problems),
+		RelayIssuer: "https://" + cfg.PublicHost, SSHSign: l.gatewaySSHSign(problems)}
+	if g.Issuer != "" && (g.Issuer == g.RelayIssuer || g.Issuer == cfg.Access.SignIn.Issuer) {
+		problems.add("%s is the relay's own issuer identifier or OIDC_ISSUER: the gateway is a server of its own, whose tokens are told apart by their issuer", keyGatewayIssuer)
+	}
+	g.Audiences = l.gatewayAudiences(g, problems)
+	if cfg.Agents != nil {
+		g.Agents, g.People = l.gatewayFile(cfg, g.SSHSign, problems)
+	}
+	l.gatewayCertificates(g, cfg, problems)
+	l.gatewaySSH(g, problems)
+	return l.gatewayOrOff(g, problems)
+}
+
+// gatewayAlone: none of the settings gateway mode is exclusive with is set; those of the relay's own token endpoint
+// are warned about.
+func (l *loader) gatewayAlone(problems *problemList) {
 	for _, key := range gatewayExclusive {
 		if l.text(key) != "" {
 			problems.add("%s is set: gateway mode is exclusive, the relay runs no authorization server of its own beside it", key)
@@ -101,16 +132,10 @@ func (l *loader) gateway(cfg Config) *WAGGateway {
 			l.warn(key + " does nothing in gateway mode: the gateway issues the tokens")
 		}
 	}
-	g := &WAGGateway{Issuer: l.gatewayHTTPS(keyGatewayIssuer, problems), JWKSURL: l.gatewayHTTPS(keyGatewayJWKS, problems),
-		RelayIssuer: "https://" + cfg.PublicHost, SSHSign: l.gatewaySSHSign(problems)}
-	if g.Issuer != "" && g.Issuer == g.RelayIssuer {
-		problems.add("%s is the relay's own issuer identifier: the gateway is another server", keyGatewayIssuer)
-	}
-	g.Audiences = l.gatewayAudiences(g, problems)
-	if cfg.Agents != nil {
-		g.Agents, g.People = l.gatewayFile(cfg, g.SSHSign, problems)
-	}
-	l.gatewayCertificates(g, cfg, problems)
+}
+
+// gatewayOrOff is g, or nil with each problem warned about.
+func (l *loader) gatewayOrOff(g *WAGGateway, problems *problemList) *WAGGateway {
 	if len(problems.found) > 0 {
 		for _, problem := range problems.found {
 			l.warn(problem + gatewayModeOff)
@@ -294,8 +319,19 @@ func (l *loader) gatewayCertificates(g *WAGGateway, cfg Config, problems *proble
 		return
 	}
 	g.LoginKey = l.signingKeyFrom(keyGatewayLoginKey, problems)
-	g.AgentCertificates = l.wagCertificates(cfg.Access, problems)
-	g.PersonCertificates = l.issuerLogin(cfg.Access, loginKeys{keyIDJAGIssuerAudience, keyIDJAGVaultMount, keyIDJAGVaultRole, keyIDJAGVaultSignPath}, problems)
+	// Each path's settings only for those it serves: an agents-only or people-only gateway needs only its own.
+	if len(g.Agents) > 0 {
+		g.AgentCertificates = l.wagCertificates(cfg.Access, problems)
+	}
+	if len(g.People) > 0 {
+		g.PersonCertificates = l.issuerLogin(cfg.Access, loginKeys{keyIDJAGIssuerAudience, keyIDJAGVaultMount, keyIDJAGVaultRole, keyIDJAGVaultSignPath}, problems)
+	}
+	gatewayLoginsApart(g, cfg, problems)
+}
+
+// gatewayLoginsApart: each login token's audience is its own, and agents and people via clients have Vault paths of
+// their own.
+func gatewayLoginsApart(g *WAGGateway, cfg Config, problems *problemList) {
 	audiences := append(slices.Clone(g.Audiences), g.Issuer, g.RelayIssuer, cfg.Access.SignIn.ClientID, cfg.Access.SignIn.Audience)
 	if g.AgentCertificates != nil && g.PersonCertificates != nil && g.AgentCertificates.IssuerAudience == g.PersonCertificates.IssuerAudience {
 		problems.add("%s and %s are one audience: give each login token one of its own", keyWAGIssuerAudience, keyIDJAGIssuerAudience)
@@ -310,4 +346,26 @@ func (l *loader) gatewayCertificates(g *WAGGateway, cfg Config, problems *proble
 		problems.add("%s and %s, or %s and %s, are one: agents and people via clients have paths of their own", keyWAGVaultMount,
 			keyIDJAGVaultMount, keyWAGVaultSignPath, keyIDJAGVaultSignPath)
 	}
+}
+
+// gatewaySSH reads what a certificate from the gateway may be (WAG_GATEWAY_SSH_SIGN): its extensions, and the CA that
+// signs it when pinned. Warned about, and nothing, without the gateway signing.
+func (l *loader) gatewaySSH(g *WAGGateway, problems *problemList) {
+	if !g.SSHSign {
+		if l.text(keyGatewaySSHExt) != "" || l.text(keyGatewaySSHCA) != "" {
+			l.warn(keyGatewaySSHExt + " and " + keyGatewaySSHCA + " do nothing without " + keyGatewaySSHSign + "=on")
+		}
+		return
+	}
+	g.SSHExtensions = l.extensionsFrom(keyGatewaySSHExt, problems)
+	value := l.text(keyGatewaySSHCA)
+	if value == "" {
+		return
+	}
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || len(options) > 0 || len(strings.TrimSpace(string(rest))) > 0 {
+		problems.add("%s is not one public key in the authorized_keys form", keyGatewaySSHCA)
+		return
+	}
+	g.SSHCAKey = key
 }

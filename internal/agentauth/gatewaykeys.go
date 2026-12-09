@@ -3,6 +3,7 @@ package agentauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -43,10 +44,7 @@ type gatewayKeys struct {
 }
 
 func newGatewayKeys(url string, client *http.Client, now func() time.Time, logger *slog.Logger, fetched func([]jose.JSONWebKey)) *gatewayKeys {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	return &gatewayKeys{url: url, client: client, now: now, logger: logger, fetched: fetched}
+	return &gatewayKeys{url: url, client: noRedirects(client), now: now, logger: logger, fetched: fetched}
 }
 
 // key is the key called kid: held, or fetched (once, for every caller waiting) when not held or the keys are old.
@@ -77,9 +75,8 @@ func (k *gatewayKeys) decide(kid string) (jose.JSONWebKey, chan struct{}, error)
 	case k.inflight != nil:
 		return jose.JSONWebKey{}, k.inflight, nil
 	case !k.failed.IsZero() && now.Sub(k.failed) < gatewayFailureBackoff:
-		if ok {
-			return held, nil, nil
-		}
+		// A key held and fresh was answered above: one past its maximum age is never used, so that a key the gateway
+		// dropped stops working even while its key set cannot be read (fail closed).
 		return jose.JSONWebKey{}, nil, refuseGateway(gatewayKeysDown, "the gateway's keys cannot be read now")
 	case fresh && now.Sub(k.at) < gatewayRefreshEvery:
 		return jose.JSONWebKey{}, nil, refuseGateway(gatewayKeyUnknown, "the gateway has no key "+kid)
@@ -146,6 +143,27 @@ func (k *gatewayKeys) fetch(ctx context.Context) (map[string]jose.JSONWebKey, er
 		}
 	}
 	return keys, nil
+}
+
+// gatewayRequestWait bounds one request to the gateway (its key set, its signing).
+const gatewayRequestWait = 10 * time.Second
+
+// errRedirected: the gateway answered with a redirect, which is never followed (to another scheme or host, or
+// sending the signing request's body again).
+var errRedirected = errors.New("the gateway answered with a redirect, which is not followed")
+
+// noRedirects is client (nil: the default transport) that follows no redirect and gives up after gatewayRequestWait.
+func noRedirects(client *http.Client) *http.Client {
+	refusing := &http.Client{Timeout: gatewayRequestWait}
+	if client != nil {
+		copied := *client
+		refusing = &copied
+		if refusing.Timeout == 0 || refusing.Timeout > gatewayRequestWait {
+			refusing.Timeout = gatewayRequestWait
+		}
+	}
+	refusing.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirected }
+	return refusing
 }
 
 // usable: an ES256 or EdDSA key, as the gateway's own.

@@ -307,7 +307,12 @@ func (l *loader) localBool(key string, problems *problemList) bool {
 }
 
 func (l *loader) localExtensions(problems *problemList) []string {
-	value := l.text(keyLocalExtensions)
+	return l.extensionsFrom(keyLocalExtensions, problems)
+}
+
+// extensionsFrom reads a list of certificate extensions, each one the relay knows; permit-pty alone when unset.
+func (l *loader) extensionsFrom(key string, problems *problemList) []string {
+	value := l.text(key)
 	if value == "" {
 		return []string{policy.ExtensionPTY}
 	}
@@ -315,7 +320,7 @@ func (l *loader) localExtensions(problems *problemList) []string {
 	for _, name := range strings.Split(value, ",") {
 		name = strings.TrimSpace(name)
 		if !slices.Contains(policy.Extensions, name) {
-			problems.add(keyLocalExtensions+"=%q names something other than %s", value, strings.Join(policy.Extensions, ", "))
+			problems.add(key+"=%q names something other than %s", value, strings.Join(policy.Extensions, ", "))
 			return []string{policy.ExtensionPTY}
 		}
 		if !slices.Contains(extensions, name) {

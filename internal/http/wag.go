@@ -48,8 +48,11 @@ type tokenResponse struct {
 
 // register adds the routes to mux.
 func (e *wagEndpoints) register(mux *http.ServeMux) {
-	mux.HandleFunc(methodGet+agentauth.JWKSPath, e.jwks)
-	mux.HandleFunc(methodGet+agentauth.OpenIDConfigurationPath, e.openIDConfiguration)
+	if !e.authority.Gateway() || e.authority.HasLoginKey() {
+		// In gateway mode only for a login key: without one, no key set or discovery document is advertised at all.
+		mux.HandleFunc(methodGet+agentauth.JWKSPath, e.jwks)
+		mux.HandleFunc(methodGet+agentauth.OpenIDConfigurationPath, e.openIDConfiguration)
+	}
 	if e.authority.Gateway() {
 		// Gateway mode: the gateway is the authorization server. The relay has no token endpoint and no metadata of its
 		// own; its key set and discovery document are its login key's, for the certificate issuers.

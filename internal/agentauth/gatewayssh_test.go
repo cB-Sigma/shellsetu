@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/cb-sigma/shellsetu/internal/certs"
+	"github.com/cb-sigma/shellsetu/internal/config"
 	"github.com/cb-sigma/shellsetu/internal/devauth"
 )
 
@@ -26,6 +27,10 @@ type fakeSigner struct {
 	lifetime time.Duration
 	status   int
 	token    string
+	// extensions and critical are the certificate's (permit-pty when nil); host signs a host certificate; otherKey
+	// signs another key than the one asked for.
+	extensions, critical map[string]string
+	host, otherKey       bool
 }
 
 func (f *fakeSigner) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -41,12 +46,25 @@ func (f *fakeSigner) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	_ = json.NewDecoder(req.Body).Decode(&body)
 	key, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(body.PublicKey))
+	if f.otherKey {
+		other, _, _ := ed25519.GenerateKey(rand.Reader)
+		key, _ = ssh.NewPublicKey(other)
+	}
 	principals := body.Principals
 	if f.extra != "" {
 		principals = append(principals, f.extra)
 	}
-	certificate := &ssh.Certificate{Key: key, CertType: ssh.UserCert, KeyId: "wag:agents:x", ValidPrincipals: principals,
-		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(f.lifetime).Unix())}
+	extensions := f.extensions
+	if extensions == nil {
+		extensions = map[string]string{"permit-pty": ""}
+	}
+	certType := uint32(ssh.UserCert)
+	if f.host {
+		certType = ssh.HostCert
+	}
+	certificate := &ssh.Certificate{Key: key, CertType: certType, KeyId: "wag:agents:x", ValidPrincipals: principals,
+		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(f.lifetime).Unix()),
+		Permissions: ssh.Permissions{Extensions: extensions, CriticalOptions: f.critical}}
 	_ = certificate.SignCert(rand.Reader, f.ca)
 	_ = json.NewEncoder(w).Encode(map[string]string{"certificate": string(ssh.MarshalAuthorizedKey(certificate))})
 }
@@ -70,7 +88,7 @@ func TestTheGatewaySignsOnlyWhatTheMappingAllows(t *testing.T) {
 	ca, _ := ssh.NewSignerFromKey(private)
 	signer := &fakeSigner{ca: ca, lifetime: 4 * time.Minute}
 	w := signingGatewayWorld(t, signer)
-	issuer := NewGatewaySSHIssuer(w.authority, w.authority.gateway.keys.client)
+	issuer := NewGatewaySSHIssuer(w.authority, w.authority.gateway.keys.client, GatewaySSHOptions{})
 	public, _, _ := ed25519.GenerateKey(rand.Reader)
 	key, _ := ssh.NewPublicKey(public)
 	agentToken, personToken := w.agentToken(t, nil), w.personToken(t, nil)
@@ -110,5 +128,119 @@ func TestTheGatewaySignsOnlyWhatTheMappingAllows(t *testing.T) {
 		if _, err := issuer.Sign(context.Background(), request); err == nil {
 			t.Errorf("%s was signed", name)
 		}
+	}
+}
+
+func TestEachGatewayUserHasItsOwnPrincipals(t *testing.T) {
+	w := newGatewayWorld(t, true, func(cfg *config.WAGGateway) {
+		cfg.People = append(cfg.People, config.GatewayPerson{User: "ada-entra", RelayUser: "ada", Principals: []string{"readonly"}})
+	})
+	for user, want := range map[string]string{"ada-gw": "ops", "ada-entra": "readonly"} {
+		token, _ := w.gateway.PersonToken(user, "app-1", "corp", devauth.GatewayToken{Audience: testResource})
+		person, err := w.authority.VerifyPersonToken(token)
+		if err != nil || person.User != "ada" || strings.Join(person.Principals, ",") != want {
+			t.Errorf("%s: %+v %v", user, person, err)
+		}
+	}
+}
+
+// fakeCA is a fresh Ed25519 CA.
+func fakeCA(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, private, _ := ed25519.GenerateKey(rand.Reader)
+	ca, _ := ssh.NewSignerFromKey(private)
+	return ca
+}
+
+func TestACertificateFromTheGatewayIsOnlyWhatTheRelayGrants(t *testing.T) {
+	ca := fakeCA(t)
+	signer := &fakeSigner{ca: ca, lifetime: 4 * time.Minute}
+	w := signingGatewayWorld(t, signer)
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewPublicKey(public)
+	agent := certs.Request{IDToken: w.agentToken(t, nil), PublicKey: key, User: "wag:deploy", Agent: &certs.Agent{Name: "deploy"}}
+	issuer := func(options GatewaySSHOptions) *GatewaySSHIssuer {
+		return NewGatewaySSHIssuer(w.authority, w.authority.gateway.keys.client, options)
+	}
+	cases := map[string]struct {
+		set     func()
+		options GatewaySSHOptions
+		ok      bool
+	}{
+		"permit-pty only":                {func() {}, GatewaySSHOptions{}, true},
+		"port forwarding not granted":    {func() { signer.extensions = map[string]string{"permit-port-forwarding": ""} }, GatewaySSHOptions{}, false},
+		"port forwarding opted into":     {func() { signer.extensions = map[string]string{"permit-port-forwarding": ""} }, GatewaySSHOptions{Extensions: []string{"permit-port-forwarding"}}, true},
+		"agent forwarding":               {func() { signer.extensions = map[string]string{"permit-agent-forwarding": ""} }, GatewaySSHOptions{}, false},
+		"a forced command":               {func() { signer.critical = map[string]string{"force-command": "/bin/true"} }, GatewaySSHOptions{}, false},
+		"source-address, which narrows":  {func() { signer.critical = map[string]string{"source-address": "192.0.2.1/32"} }, GatewaySSHOptions{}, true},
+		"the pinned CA":                  {func() {}, GatewaySSHOptions{CAKey: ca.PublicKey()}, true},
+		"another CA than the pinned one": {func() {}, GatewaySSHOptions{CAKey: fakeCA(t).PublicKey()}, false},
+		"a host certificate":             {func() { signer.host = true }, GatewaySSHOptions{}, false},
+		"another key":                    {func() { signer.otherKey = true }, GatewaySSHOptions{}, false},
+		"the gateway's 400 (an RSA key)": {func() { signer.status = http.StatusBadRequest }, GatewaySSHOptions{}, false},
+	}
+	for name, c := range cases {
+		signer.extensions, signer.critical, signer.host, signer.otherKey, signer.status = nil, nil, false, false, 0
+		c.set()
+		_, err := issuer(c.options).Sign(context.Background(), agent)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+		var refused *certs.Refused
+		if name == "the gateway's 400 (an RSA key)" && !errors.As(err, &refused) {
+			t.Errorf("a 400 is the gateway's refusal, not an outage: %v", err)
+		}
+	}
+}
+
+func TestTheGatewaysSigningIsCheckedAndFollowsNoRedirect(t *testing.T) {
+	routes := map[string]int{"/ssh/sign": http.StatusMethodNotAllowed}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		status, ok := routes[req.URL.Path]
+		if !ok {
+			status = http.StatusNotFound
+		}
+		if status == http.StatusTemporaryRedirect {
+			http.Redirect(w, req, "http://192.0.2.1/ssh/sign", status)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(server.Close)
+	w := newGatewayWorld(t, true, nil)
+	w.authority.gateway.issuer = server.URL
+	issuer := NewGatewaySSHIssuer(w.authority, server.Client(), GatewaySSHOptions{})
+	if err := issuer.Check(context.Background()); err != nil {
+		t.Errorf("405 is a signing route: %v", err)
+	}
+	routes["/ssh/sign"] = http.StatusNotFound
+	if err := issuer.Check(context.Background()); err == nil {
+		t.Error("404 passed for a signing route")
+	}
+	routes["/ssh/sign"] = http.StatusTemporaryRedirect
+	if err := issuer.Check(context.Background()); err == nil {
+		t.Error("a redirect was followed")
+	}
+}
+
+func TestACertificateWhoseSignatureFailsIsNoCertificate(t *testing.T) {
+	ca := fakeCA(t)
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewPublicKey(public)
+	certificate := &ssh.Certificate{Key: key, CertType: ssh.UserCert, ValidPrincipals: []string{"ops"},
+		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(time.Minute).Unix())}
+	_ = certificate.SignCert(rand.Reader, ca)
+	good := string(ssh.MarshalAuthorizedKey(certificate))
+	if _, err := (GatewaySSHOptions{Extensions: []string{"permit-pty"}}).check(good, key, []string{"ops"}, time.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("a good certificate: %v", err)
+	}
+	certificate.ValidPrincipals = []string{"ops", "root"}
+	if _, err := (GatewaySSHOptions{}).check(string(ssh.MarshalAuthorizedKey(certificate)), key, []string{"ops", "root"}, time.Now().Add(time.Minute)); err == nil {
+		t.Error("a certificate changed after it was signed was taken")
+	}
+	certificate.ValidPrincipals, certificate.ValidBefore = []string{"ops"}, ssh.CertTimeInfinity
+	_ = certificate.SignCert(rand.Reader, ca)
+	if _, err := (GatewaySSHOptions{}).check(string(ssh.MarshalAuthorizedKey(certificate)), key, []string{"ops"}, time.Now().Add(time.Minute)); err == nil {
+		t.Error("a certificate valid forever was taken")
 	}
 }

@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/cb-sigma/shellsetu/internal/accessapi"
+	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/certs"
 	"github.com/cb-sigma/shellsetu/internal/oidc"
 	"github.com/cb-sigma/shellsetu/pkg/respond"
@@ -28,11 +30,9 @@ const (
 // signedInViaClient verifies a person-via-client access token: its signature, audience and lifetime, and that its
 // client and link are still in the configuration (every time).
 func (r *Relay) signedInViaClient(w http.ResponseWriter, req *http.Request, token string) (accessapi.Person, oidc.Claims, bool) {
-	person, err := r.wag.VerifyPersonToken(token)
+	person, err := r.wag.VerifyPerson(req.Context(), token)
 	if err != nil {
-		r.logger.Debug("sign-in refused", "err", err)
-		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-		respond.Refusal(w, http.StatusUnauthorized, codeSignInRequired, "this access token is not valid; exchange a new identity assertion for one")
+		r.refuseToken(w, err, "this access token is not valid; exchange a new identity assertion for one")
 		return accessapi.Person{}, oidc.Claims{}, false
 	}
 	who := accessapi.Person{Email: person.User, ViaClient: person.ClientID, ClientAddress: clientAddress(req, r.access.TrustedProxies)}
@@ -96,4 +96,20 @@ func viaClientFields(who accessapi.Person) []any {
 		return nil
 	}
 	return []any{keyViaClient, who.ViaClient}
+}
+
+// codeTokenUnavailable: the token cannot be checked now (gateway mode: the gateway's keys cannot be read), 503.
+const codeTokenUnavailable = "temporarily_unavailable"
+
+// refuseToken answers a token the relay does not take: 401 with the challenge, or, when the gateway's keys cannot be
+// read now, 503 with Retry-After, so that a client keeps a token that may well be good instead of fetching new ones.
+func (r *Relay) refuseToken(w http.ResponseWriter, err error, message string) {
+	if errors.Is(err, agentauth.ErrKeysUnavailable) {
+		w.Header().Set("Retry-After", "1")
+		respond.Refusal(w, http.StatusServiceUnavailable, codeTokenUnavailable, "the access token cannot be checked right now; try again shortly")
+		return
+	}
+	r.logger.Debug("sign-in refused", "err", err)
+	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	respond.Refusal(w, http.StatusUnauthorized, codeSignInRequired, message)
 }

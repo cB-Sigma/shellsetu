@@ -55,8 +55,9 @@ type Request struct {
 	EmailVerified bool
 	// Claims answers for the token's other claims (LOCAL_CA_REQUIRED_CLAIM); nil answers no.
 	Claims ClaimSet
-	// Agent, when set, is an agent of the relay's (a Workload Authorization Grant's, internal/agentauth) asking on the
-	// agents' path: IDToken is then empty, and the agents' issuer signs for Agent.Principal only.
+	// Agent, when set, is an agent of the relay's (a Workload Authorization Grant's or a wag-gateway's,
+	// internal/agentauth) asking on the agents' path: IDToken is then its access token, which only the gateway's
+	// signing (WAG_GATEWAY_SSH_SIGN) passes on; the agents' issuer signs for Agent.Principal only.
 	Agent *Agent
 	// Client, when set, is the client a person acts through (an ID-JAG's, internal/agentauth): the certificate is the
 	// person's, on the path for people via clients, and its key ID names the client too (KeyIDOf).

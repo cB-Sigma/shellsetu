@@ -1,10 +1,12 @@
 package mcphttp
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +37,7 @@ func TestARelayThatCannotBeReadIs503NotAnInvalidToken(t *testing.T) {
 	}
 }
 
-func TestKeysHeldKeepWorkingWhileTheRelayIsDown(t *testing.T) {
+func TestKeysHeldWorkUntilTheirAgeThenFailClosed(t *testing.T) {
 	w := newWorld(t, nil)
 	long := map[string]any{"exp": time.Now().Add(time.Hour).Unix()}
 	good := w.relay.token(t, w.resource, "deploy", long, nil)
@@ -43,13 +45,33 @@ func TestKeysHeldKeepWorkingWhileTheRelayIsDown(t *testing.T) {
 		t.Fatalf("%d", response.StatusCode)
 	}
 	w.relay.failing.Store(true)
-	w.clock.advance(keyMaxAge + time.Minute)
-	// The keys are old: they are fetched again, which fails, and the key held still works.
+	// Within their age the keys held keep working while the relay is down.
+	w.clock.advance(keyMaxAge - time.Minute)
 	if response := w.post(t, "/mcp", w.relay.token(t, w.resource, "deploy", map[string]any{"jti": "deploy-2", "exp": long["exp"]}, nil), nil); response.StatusCode != http.StatusOK {
-		t.Errorf("a held key while the relay is down: %d", response.StatusCode)
+		t.Errorf("a fresh held key while the relay is down: %d", response.StatusCode)
+	}
+	// Past it, they are fetched again, which fails, and the key is no longer used: 503, never the stale key.
+	w.clock.advance(2 * time.Minute)
+	response := w.post(t, "/mcp", w.relay.token(t, w.resource, "deploy", map[string]any{"jti": "deploy-3", "exp": long["exp"]}, nil), nil)
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
+		t.Errorf("a stale key while the relay is down: %d", response.StatusCode)
 	}
 	if w.relay.fetches.Load() != 2 {
 		t.Errorf("%d fetches", w.relay.fetches.Load())
+	}
+}
+
+func TestKeyFetchesFollowNoRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"keys":[]}`)) }))
+	t.Cleanup(target.Close)
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, target.URL+req.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirecting.Close)
+	k := &keySet{relay: redirecting.URL, issuer: testIssuer, client: http.DefaultClient, now: time.Now}
+	var out map[string]any
+	if err := k.get(context.Background(), redirecting.URL+relayJWKSPath, &out); err == nil {
+		t.Error("a redirect was followed")
 	}
 }
 
