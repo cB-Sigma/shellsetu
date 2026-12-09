@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/config"
@@ -105,5 +106,16 @@ func TestGatewayModeIsWiredForEitherWayOfSigning(t *testing.T) {
 		if authority.HasLoginKey() == (c.issuer == agentauth.GatewaySSHName) {
 			t.Errorf("%s: login key %v", name, authority.HasLoginKey())
 		}
+	}
+}
+
+func TestTheGatewaysCertificatesLiveNoLongerThanTheRelaysOwn(t *testing.T) {
+	cfg := gatewayConfig(t, map[string]string{"WAG_GATEWAY_SSH_SIGN": "on"})
+	if options := gatewaySSHOptions(cfg); options.MaxLifetime != 0 {
+		t.Errorf("without the local CA: %v (the issuer's default then)", options.MaxLifetime)
+	}
+	cfg.Access.LocalCA = &config.LocalCA{TTL: time.Hour}
+	if options := gatewaySSHOptions(cfg); options.MaxLifetime != time.Hour {
+		t.Errorf("with LOCAL_CA_TTL=1h: %v", options.MaxLifetime)
 	}
 }

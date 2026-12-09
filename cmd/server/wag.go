@@ -60,7 +60,7 @@ func agentCertificates(logger *slog.Logger, cfg config.Config, authority *agenta
 		return
 	}
 	if cfg.Gateway != nil && cfg.Gateway.SSHSign {
-		access.AgentCertificates, access.AgentCertificatesWAGOnly = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil, gatewaySSHOptions(cfg.Gateway)), logger), true
+		access.AgentCertificates, access.AgentCertificatesWAGOnly = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil, gatewaySSHOptions(cfg)), logger), true
 		access.GatewaySigns = true
 		logger.Info(logAgentsPath, logIssuer, agentauth.GatewaySSHName, logAgents, len(cfg.Gateway.Agents))
 		return
@@ -195,7 +195,12 @@ func agentAuthority(ctx context.Context, logger *slog.Logger, cfg config.Config,
 	return authority
 }
 
-// gatewaySSHOptions are what a certificate from the gateway may be (WAG_GATEWAY_SSH_EXTENSIONS, WAG_GATEWAY_SSH_CA_KEY).
-func gatewaySSHOptions(cfg *config.WAGGateway) agentauth.GatewaySSHOptions {
-	return agentauth.GatewaySSHOptions{Extensions: cfg.SSHExtensions, CAKey: cfg.SSHCAKey}
+// gatewaySSHOptions are what a certificate from the gateway may be (WAG_GATEWAY_SSH_EXTENSIONS, WAG_GATEWAY_SSH_CA_KEY),
+// and how long it may be valid: as long as the relay's own CA's (LOCAL_CA_TTL, when the local CA is set).
+func gatewaySSHOptions(cfg config.Config) agentauth.GatewaySSHOptions {
+	options := agentauth.GatewaySSHOptions{Extensions: cfg.Gateway.SSHExtensions, CAKey: cfg.Gateway.SSHCAKey}
+	if cfg.Access.LocalCA != nil {
+		options.MaxLifetime = cfg.Access.LocalCA.TTL
+	}
+	return options
 }

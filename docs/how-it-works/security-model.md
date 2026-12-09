@@ -142,7 +142,10 @@ the authorization server and the relay issues no access token.
   `WAG_GATEWAY_LOGIN_KEY`, signs one-minute login tokens for its certificate paths, and stops at once if the gateway is
   ever seen publishing it.
 - **Certificates** keep the relay's paths and roles, or, with `WAG_GATEWAY_SSH_SIGN`, come from the gateway within the
-  relay's mapping and no longer than the token.
+  relay's mapping, outliving neither the token nor the relay's own certificate lifetime. That mapping bounds only what
+  the relay asks for: any holder of a token for the MCP service's resource can call the gateway's `/ssh/sign` itself,
+  so the gateway's `ssh_principals` are the real bound. Pin its CA (`WAG_GATEWAY_SSH_CA_KEY`) and keep those
+  principals as tight as the mapping.
 
 ## What is not the relay's job
 

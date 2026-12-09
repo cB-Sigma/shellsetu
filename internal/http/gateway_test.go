@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,7 +66,7 @@ func newGatewayRelay(t *testing.T) *gatewayRelay {
 		AgentCertificatesWAGOnly: true,
 		ClientCertificates:       certs.NewService(agentauth.NewPersonCertificateIssuer(authority, "", nil, perAgent("ops")), newLogger(logs)),
 	}
-	server := httptest.NewServer(NewRouter(Deps{Logger: newLogger(logs), Relay: NewRelay(newLogger(logs), targets, 8, nil), Access: access, WAG: authority}))
+	server := httptest.NewServer(NewRouter(Deps{Logger: newLogger(logs), Relay: NewRelay(newLogger(logs), targets, 8, nil), Access: access, WAG: authority, Web: testWeb()}))
 	t.Cleanup(server.Close)
 	return &gatewayRelay{agentWorld: &agentWorld{relay: testRelayIssuer, authority: authority, access: access, server: server, logs: logs}, gateway: gateway,
 		gatewayServer: gatewayServer}
@@ -141,8 +145,8 @@ func TestGatewayModeHasNoTokenEndpointAndRefusesOtherTokens(t *testing.T) {
 			t.Fatal(err)
 		}
 		response.Body.Close()
-		if response.StatusCode == http.StatusOK {
-			t.Errorf("%s: %d", path, response.StatusCode)
+		if response.StatusCode != http.StatusNotFound {
+			t.Errorf("%s without a login key: %d", path, response.StatusCode)
 		}
 	}
 	response, err := http.PostForm(g.server.URL+config.WAGTokenPath, nil)
@@ -189,10 +193,16 @@ func TestWithoutAnIssuerEveryoneHearsSoFirst(t *testing.T) {
 			t.Errorf("%s: %d %v", name, status, body)
 		}
 	}
-	// With the gateway signing, the agents' path exists although the people's does not.
+	// With the gateway signing, the agents' path exists although the people's does not: a person's own request still
+	// hears 404.
 	g.access.GatewaySigns = true
 	if status, body := g.call(t, http.MethodPost, certificatesPath, g.agentToken(t, nil), agentKeyBody(t)); status == http.StatusNotFound {
 		t.Errorf("with the gateway signing: %d %v", status, body)
+	}
+	own := agentKeyBody(t)
+	delete(own, "clientKind")
+	if status, body := g.call(t, http.MethodPost, certificatesPath, exchangedToken("https://login.example.test"), own); status != http.StatusNotFound || body["code"] != codeCertificatesOff {
+		t.Errorf("a person's own request with the gateway signing: %d %v", status, body)
 	}
 }
 
@@ -209,6 +219,42 @@ func TestTokensThatCannotBeCheckedNowAre503(t *testing.T) {
 		}
 		response.Body.Close()
 		if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "1" {
+			t.Errorf("%s: %d %q", name, response.StatusCode, response.Header.Get("Retry-After"))
+		}
+	}
+}
+
+// notReadyIssuer answers every signing with err.
+type notReadyIssuer struct{ err error }
+
+func (n notReadyIssuer) Name() string                { return "not-ready" }
+func (n notReadyIssuer) Address() string             { return "nowhere" }
+func (n notReadyIssuer) Check(context.Context) error { return nil }
+func (n notReadyIssuer) BrowserCanSign() bool        { return false }
+func (n notReadyIssuer) Sign(context.Context, certs.Request) (*ssh.Certificate, error) {
+	return nil, n.err
+}
+
+func TestALoginKeyNotYetCheckedIsA503ToRetryInASecond(t *testing.T) {
+	g := newGatewayRelay(t)
+	for name, c := range map[string]struct {
+		err   error
+		retry string
+	}{
+		"the login key not yet checked": {errors.Join(certs.ErrUnavailable, agentauth.ErrKeyNotReady), "1"},
+		"the issuer down":               {certs.ErrUnavailable, ""},
+	} {
+		g.access.AgentCertificates = certs.NewService(notReadyIssuer{c.err}, newLogger(g.logs))
+		body, _ := json.Marshal(agentKeyBody(t))
+		req, _ := http.NewRequest(http.MethodPost, g.server.URL+certificatesPath, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+g.agentToken(t, nil))
+		req.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != c.retry {
 			t.Errorf("%s: %d %q", name, response.StatusCode, response.Header.Get("Retry-After"))
 		}
 	}

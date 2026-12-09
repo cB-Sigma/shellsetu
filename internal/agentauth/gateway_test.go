@@ -8,9 +8,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,5 +263,86 @@ func TestAClashIsCheckedAtEveryFetch(t *testing.T) {
 	w.authority.loginKeyClash([]jose.JSONWebKey{{Key: public, KeyID: kid, Algorithm: "EdDSA"}})
 	if w.authority.Ready() {
 		t.Error("a gateway key with the login key's ID did not clash")
+	}
+}
+
+func TestTheTenantPinsAGatewayAgent(t *testing.T) {
+	w := newGatewayWorld(t, true, func(cfg *config.WAGGateway) {
+		corp, lab := deployAgent, deployAgent
+		corp.Tenant = "t-corp"
+		lab.Name, lab.Tenant, lab.Principal = "lab", "t-lab", "agent-lab"
+		cfg.Agents = []config.WAGAgent{corp, lab}
+	})
+	for tenant, want := range map[string]string{"t-corp": "deploy", "t-lab": "lab", "t-other": "", "": ""} {
+		claims := map[string]any{"agent_id": "agent-1"}
+		if tenant != "" {
+			claims["tenant"] = tenant
+		}
+		token, err := w.gateway.AgentToken("agents", "wimse://agent-1", claims, devauth.GatewayToken{Audience: testResource})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent, err := w.authority.VerifyAgent(context.Background(), token)
+		if agent.Name != want || (err == nil) != (want != "") {
+			t.Errorf("tenant %q: %q %v", tenant, agent.Name, err)
+		}
+	}
+}
+
+func TestNoLoginTokenIsSignedBeforeTheGatewaysKeysAreChecked(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	gateway, _ := devauth.NewGateway(server.URL, true)
+	var down atomic.Bool
+	down.Store(true)
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		gateway.Handler().ServeHTTP(w, req)
+	})
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	w := startGatewayWorld(t, gateway, server, func(cfg *config.WAGGateway) {
+		cfg.LoginKey = config.RelaySigningKey{Source: config.KeySourceFile, Private: config.NewSigningKey(key)}
+	})
+	if _, err := w.authority.IssuerToken(context.Background(), Agent{Name: "deploy"}, "aud"); !errors.Is(err, ErrKeyNotReady) {
+		t.Fatalf("a login token before any key set was fetched: %v", err)
+	}
+	w.authority.gateway.keys.prefetch()
+	if _, err := w.authority.IssuerToken(context.Background(), Agent{Name: "deploy"}, "aud"); !errors.Is(err, ErrKeyNotReady) {
+		t.Fatalf("a login token after a failed fetch only: %v", err)
+	}
+	down.Store(false)
+	w.authority.gateway.keys.mu.Lock()
+	w.authority.gateway.keys.failed = time.Time{}
+	w.authority.gateway.keys.mu.Unlock()
+	w.authority.gateway.keys.prefetch()
+	if _, err := w.authority.IssuerToken(context.Background(), Agent{Name: "deploy"}, "aud"); err != nil {
+		t.Errorf("a login token once the gateway's keys were checked: %v", err)
+	}
+}
+
+func TestKeysThatCannotBeReadAreLoggedOncePerFetchNotPerToken(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	gateway, _ := devauth.NewGateway(server.URL, true)
+	w := startGatewayWorld(t, gateway, server, nil)
+	token := w.agentToken(t, nil)
+	for range 3 {
+		if _, err := w.authority.VerifyAgent(context.Background(), token); !errors.Is(err, ErrKeysUnavailable) {
+			t.Fatalf("keys that cannot be read: %v", err)
+		}
+		if w.authority.IsAccessToken(token) {
+			_, _ = w.authority.VerifyPerson(context.Background(), token)
+		}
+	}
+	logs := w.logs.String()
+	if strings.Contains(logs, logGatewayRefused) || strings.Count(logs, logGatewayKeys) != 1 {
+		t.Errorf("three tokens, one failed fetch: %s", logs)
 	}
 }

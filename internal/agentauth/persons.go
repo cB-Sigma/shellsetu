@@ -163,7 +163,7 @@ func (a *Authority) exchangeForPerson(ctx context.Context, request PersonRequest
 		return Token{}, &wag.Error{Code: wag.CodeInvalidGrant, Reason: ReasonIDJAGOff, Description: "this server takes no Identity Assertion JWT Authorization Grant"}
 	}
 	if !a.Ready() {
-		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the authorization server's signing key is not ready", Err: errKeyNotReady}
+		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the authorization server's signing key is not ready", Err: ErrKeyNotReady}
 	}
 	clientID, err := p.authenticate(ctx, request)
 	if err != nil {

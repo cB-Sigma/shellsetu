@@ -27,16 +27,22 @@ const gatewaySSHPath = "/ssh/sign"
 // CA's backdating and rounding); the gateway itself never signs one that outlives the token.
 const gatewayCertificateSlack = time.Minute
 
+// DefaultGatewayCertificateLifetime is the longest a certificate from the gateway may be valid when
+// GatewaySSHOptions.MaxLifetime is unset: LOCAL_CA_TTL's default, the relay's own CA's lifetime.
+const DefaultGatewayCertificateLifetime = 8 * time.Hour
+
 // GatewaySSHIssuer has the gateway sign certificates (WAG_GATEWAY_SSH_SIGN=on): the relay checks the access token as
-// for any request, forwards it with the key to the gateway's /ssh/sign, asking for the principals the relay's own
-// mapping allows (the agent's one principal; the person's principals in WAG_GATEWAY_CONFIG), and takes back only a
-// user certificate for that key, with none but those principals, that does not outlive the token. The gateway's
+// for any request, forwards it with the key to the gateway's /ssh/sign, asking for the principals the request asks for
+// that the relay's own mapping allows (the agent's one principal; the person's principals in WAG_GATEWAY_CONFIG; all
+// of them when the request asks for none), and takes back only a user certificate for that key, with none but those
+// principals, that outlives neither the token nor the relay's own certificate lifetime. The gateway's
 // policy for the token's resource must name an SSH backend (params.ssh_resource is the resource the relay takes).
 type GatewaySSHIssuer struct {
 	authority *Authority
 	client    *http.Client
 	url       string
 	options   GatewaySSHOptions
+	now       func() time.Time
 }
 
 // GatewaySSHOptions bound what a certificate from the gateway may be.
@@ -46,6 +52,9 @@ type GatewaySSHOptions struct {
 	Extensions []string
 	// CAKey, when set, is the only CA it may be signed by (WAG_GATEWAY_SSH_CA_KEY).
 	CAKey ssh.PublicKey
+	// MaxLifetime is the longest it may be valid from when it is asked for, as the relay's own CA's certificates
+	// (LOCAL_CA_TTL when the local CA is set, else its default); zero is DefaultGatewayCertificateLifetime.
+	MaxLifetime time.Duration
 }
 
 // NewGatewaySSHIssuer is the gateway's signing for authority (in gateway mode); client calls it (nil: the default).
@@ -53,7 +62,11 @@ func NewGatewaySSHIssuer(authority *Authority, client *http.Client, options Gate
 	if len(options.Extensions) == 0 {
 		options.Extensions = []string{policy.ExtensionPTY}
 	}
-	return &GatewaySSHIssuer{authority: authority, client: noRedirects(client), options: options, url: strings.TrimSuffix(authority.GatewayIssuer(), "/") + gatewaySSHPath}
+	if options.MaxLifetime <= 0 {
+		options.MaxLifetime = DefaultGatewayCertificateLifetime
+	}
+	return &GatewaySSHIssuer{authority: authority, client: noRedirects(client), options: options, now: time.Now,
+		url: strings.TrimSuffix(authority.GatewayIssuer(), "/") + gatewaySSHPath}
 }
 
 // Name is the issuer's name.
@@ -92,6 +105,9 @@ func (g *GatewaySSHIssuer) Sign(ctx context.Context, request certs.Request) (*ss
 	if err != nil {
 		return nil, err
 	}
+	if latest := g.now().Add(g.options.MaxLifetime); latest.Before(expires) {
+		expires = latest
+	}
 	body, _ := json.Marshal(map[string]any{"public_key": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(request.PublicKey))), "principals": allowed})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.url, bytes.NewReader(body))
 	if err != nil {
@@ -111,9 +127,29 @@ func (g *GatewaySSHIssuer) Sign(ctx context.Context, request certs.Request) (*ss
 	return g.options.check(certificate, request.PublicKey, allowed, expires)
 }
 
-// allowed checks the request's token as the relay does every request's, and answers the principals the mapping
-// allows and the token's expiry.
+// allowed checks the request's token as the relay does every request's, and answers the principals to ask for: those
+// the request asks for that the mapping allows (all it allows when the request asks for none), never none, since a
+// certificate without principals is valid for every account; and the token's expiry.
 func (g *GatewaySSHIssuer) allowed(ctx context.Context, request certs.Request) ([]string, time.Time, error) {
+	mapped, expires, err := g.mapped(ctx, request)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	asked := mapped
+	if len(request.Principals) > 0 {
+		asked = slices.DeleteFunc(slices.Clone(mapped), func(p string) bool { return !slices.Contains(request.Principals, p) })
+	}
+	if len(asked) == 0 {
+		return nil, time.Time{}, errGatewayPrincipals
+	}
+	return asked, expires, nil
+}
+
+// errGatewayPrincipals: the request asks only for principals the mapping does not allow.
+var errGatewayPrincipals = &certs.Refused{Reason: "the relay's mapping allows none of the principals asked for"}
+
+// mapped checks the request's token and answers the principals the mapping allows its agent or person, and its expiry.
+func (g *GatewaySSHIssuer) mapped(ctx context.Context, request certs.Request) ([]string, time.Time, error) {
 	switch {
 	case request.Agent != nil:
 		agent, err := g.authority.VerifyAgent(ctx, request.IDToken)
@@ -123,7 +159,7 @@ func (g *GatewaySSHIssuer) allowed(ctx context.Context, request certs.Request) (
 		return []string{agent.Principal}, agent.Expires, nil
 	case request.Client != "":
 		person, err := g.authority.VerifyPerson(ctx, request.IDToken)
-		if err != nil || person.User != request.User || person.ClientID != request.Client || len(person.Principals) == 0 {
+		if err != nil || person.User != request.User || person.ClientID != request.Client {
 			return nil, time.Time{}, errGatewayWho
 		}
 		return person.Principals, person.Expires, nil
@@ -153,7 +189,8 @@ func gatewayAnswer(response *http.Response) (string, error) {
 
 // check takes only a user certificate for key, signed (by the pinned CA, when one is), with principals among allowed,
 // extensions among the options', no critical option but source-address (which only narrows where it is used), and a
-// validity that is not forever and does not outlive the token (with a minute's slack).
+// validity that is not forever and does not outlive expires, the token's expiry or the relay's lifetime from now,
+// whichever is sooner (with a minute's slack).
 func (o GatewaySSHOptions) check(text string, key ssh.PublicKey, allowed []string, expires time.Time) (*ssh.Certificate, error) {
 	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(text))
 	certificate, ok := parsed.(*ssh.Certificate)
@@ -167,7 +204,7 @@ func (o GatewaySSHOptions) check(text string, key ssh.PublicKey, allowed []strin
 	case slices.ContainsFunc(certificate.ValidPrincipals, func(p string) bool { return !slices.Contains(allowed, p) }):
 		return nil, &certs.Refused{Reason: "the gateway signed principals the relay's mapping does not allow"}
 	case certificate.ValidBefore == ssh.CertTimeInfinity || certificate.ValidBefore > uint64(expires.Add(gatewayCertificateSlack).Unix()):
-		return nil, &certs.Refused{Reason: "the gateway signed a certificate that outlives the access token"}
+		return nil, &certs.Refused{Reason: "the gateway signed a certificate that outlives the access token or the relay's certificate lifetime"}
 	case !onlyKeys(certificate.Extensions, o.Extensions) || !onlyKeys(certificate.CriticalOptions, []string{sourceAddress}):
 		return nil, &certs.Refused{Reason: "the gateway's certificate carries an extension or critical option the relay does not grant"}
 	}

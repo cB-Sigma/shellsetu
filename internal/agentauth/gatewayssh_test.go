@@ -1,11 +1,13 @@
 package agentauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,7 +72,7 @@ func (f *fakeSigner) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // signingGatewayWorld is the gateway world whose gateway also signs, with signer.
-func signingGatewayWorld(t *testing.T, signer *fakeSigner) *gatewayWorld {
+func signingGatewayWorld(t *testing.T, signer *fakeSigner, change ...func(*config.WAGGateway)) *gatewayWorld {
 	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
 	server.StartTLS()
@@ -80,7 +82,11 @@ func signingGatewayWorld(t *testing.T, signer *fakeSigner) *gatewayWorld {
 	mux.Handle("/", gateway.Handler())
 	mux.Handle("POST /ssh/sign", signer)
 	server.Config.Handler = mux
-	return startGatewayWorld(t, gateway, server, nil)
+	var changed func(*config.WAGGateway)
+	if len(change) > 0 {
+		changed = change[0]
+	}
+	return startGatewayWorld(t, gateway, server, changed)
 }
 
 func TestTheGatewaySignsOnlyWhatTheMappingAllows(t *testing.T) {
@@ -122,6 +128,7 @@ func TestTheGatewaySignsOnlyWhatTheMappingAllows(t *testing.T) {
 	for name, request := range map[string]certs.Request{
 		"another agent":           {IDToken: agentToken, PublicKey: key, Agent: &certs.Agent{Name: "backup"}},
 		"another person":          {IDToken: personToken, PublicKey: key, User: "bob", Client: "app-1"},
+		"another client":          {IDToken: personToken, PublicKey: key, User: "ada", Client: "app-2"},
 		"an agent's token as one": {IDToken: agentToken, PublicKey: key, User: "ada", Client: "app-1"},
 		"no one":                  {IDToken: agentToken, PublicKey: key},
 	} {
@@ -242,5 +249,101 @@ func TestACertificateWhoseSignatureFailsIsNoCertificate(t *testing.T) {
 	_ = certificate.SignCert(rand.Reader, ca)
 	if _, err := (GatewaySSHOptions{}).check(string(ssh.MarshalAuthorizedKey(certificate)), key, []string{"ops"}, time.Now().Add(time.Minute)); err == nil {
 		t.Error("a certificate valid forever was taken")
+	}
+}
+
+// gatewayAsked is what the fake gateway was last asked to sign for.
+type gatewayAsked struct {
+	*fakeSigner
+	principals []string
+}
+
+func (g *gatewayAsked) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Principals []string `json:"principals"`
+	}
+	raw, _ := io.ReadAll(req.Body)
+	_ = json.Unmarshal(raw, &body)
+	g.principals = body.Principals
+	req.Body = io.NopCloser(bytes.NewReader(raw))
+	g.fakeSigner.ServeHTTP(w, req)
+}
+
+func TestTheGatewayIsAskedOnlyForThePrincipalsAskedThatTheMappingAllows(t *testing.T) {
+	signer := &gatewayAsked{fakeSigner: &fakeSigner{ca: fakeCA(t), lifetime: 4 * time.Minute}}
+	server := httptest.NewUnstartedServer(nil)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	gateway, _ := devauth.NewGateway(server.URL, true)
+	mux := http.NewServeMux()
+	mux.Handle("/", gateway.Handler())
+	mux.Handle("POST /ssh/sign", signer)
+	server.Config.Handler = mux
+	w := startGatewayWorld(t, gateway, server, func(cfg *config.WAGGateway) { cfg.People[0].Principals = []string{"ops", "readonly"} })
+	issuer := NewGatewaySSHIssuer(w.authority, w.authority.gateway.keys.client, GatewaySSHOptions{})
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewPublicKey(public)
+	person := certs.Request{IDToken: w.personToken(t, nil), PublicKey: key, User: "ada", Client: "app-1"}
+	agent := certs.Request{IDToken: w.agentToken(t, nil), PublicKey: key, User: "wag:deploy", Agent: &certs.Agent{Name: "deploy"}}
+	signed := []struct {
+		request certs.Request
+		asked   []string
+		want    string
+	}{
+		{person, nil, "ops,readonly"},
+		{person, []string{"readonly", "root"}, "readonly"},
+		{agent, nil, "agent-deploy"},
+		{agent, []string{"agent-deploy"}, "agent-deploy"},
+	}
+	for _, c := range signed {
+		c.request.Principals = c.asked
+		signer.principals = nil
+		certificate, err := issuer.Sign(context.Background(), c.request)
+		if err != nil || strings.Join(signer.principals, ",") != c.want || strings.Join(certificate.ValidPrincipals, ",") != c.want {
+			t.Errorf("asked %v: the gateway was asked for %v: %v", c.asked, signer.principals, err)
+		}
+	}
+	// Nothing asked that the mapping allows is a refusal, never a request for no principals (every account, in OpenSSH).
+	for name, c := range map[string]struct {
+		request certs.Request
+		asked   []string
+	}{"a person": {person, []string{"root"}}, "an agent": {agent, []string{"root"}}} {
+		c.request.Principals = c.asked
+		signer.principals = []string{"untouched"}
+		var refused *certs.Refused
+		if _, err := issuer.Sign(context.Background(), c.request); !errors.As(err, &refused) || signer.principals[0] != "untouched" {
+			t.Errorf("%s asking only for root: %v, and the gateway was asked for %v", name, err, signer.principals)
+		}
+	}
+}
+
+func TestAPersonMappedToNoPrincipalsIsNeverAskedFor(t *testing.T) {
+	signer := &fakeSigner{ca: fakeCA(t), lifetime: 4 * time.Minute}
+	w := signingGatewayWorld(t, signer, func(cfg *config.WAGGateway) { cfg.People[0].Principals = nil })
+	issuer := NewGatewaySSHIssuer(w.authority, w.authority.gateway.keys.client, GatewaySSHOptions{})
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewPublicKey(public)
+	signer.token = "untouched"
+	_, err := issuer.Sign(context.Background(), certs.Request{IDToken: w.personToken(t, nil), PublicKey: key, User: "ada", Client: "app-1"})
+	if err == nil || signer.token != "untouched" {
+		t.Errorf("a person with no principals: %v, and the gateway was asked", err)
+	}
+}
+
+func TestACertificateFromTheGatewayLivesNoLongerThanTheRelaysOwn(t *testing.T) {
+	signer := &fakeSigner{ca: fakeCA(t), lifetime: 4 * time.Minute}
+	w := signingGatewayWorld(t, signer)
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewPublicKey(public)
+	agent := certs.Request{IDToken: w.agentToken(t, nil), PublicKey: key, User: "wag:deploy", Agent: &certs.Agent{Name: "deploy"}}
+	for lifetime, ok := range map[time.Duration]bool{0: true, time.Hour: true, 2 * time.Minute: false} {
+		issuer := NewGatewaySSHIssuer(w.authority, w.authority.gateway.keys.client, GatewaySSHOptions{MaxLifetime: lifetime})
+		_, err := issuer.Sign(context.Background(), agent)
+		if (err == nil) != ok {
+			t.Errorf("a 4-minute certificate under a %v lifetime: %v", lifetime, err)
+		}
+	}
+	if issuer := NewGatewaySSHIssuer(w.authority, nil, GatewaySSHOptions{}); issuer.options.MaxLifetime != DefaultGatewayCertificateLifetime {
+		t.Errorf("the default lifetime: %v", issuer.options.MaxLifetime)
 	}
 }

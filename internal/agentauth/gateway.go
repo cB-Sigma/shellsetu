@@ -274,7 +274,9 @@ func (a *Authority) gatewayPerson(ctx context.Context, token string) (PersonViaC
 // at the usual level), and answers it.
 func (g *gateway) logged(err error, claims gatewayClaims) error {
 	var refused *gatewayError
-	if !errors.As(err, &refused) {
+	if !errors.As(err, &refused) || refused.reason == gatewayKeysDown {
+		// Keys that cannot be read are logged once per failed fetch (logGatewayKeys, at most every
+		// gatewayFailureBackoff), not for each token they leave unchecked.
 		return err
 	}
 	level := slog.LevelInfo
@@ -289,7 +291,8 @@ func (g *gateway) logged(err error, claims gatewayClaims) error {
 
 // loginKeyClash is called with each key set fetched from the gateway: when one of its keys is the login key (the
 // same public key, or the same key ID), the relay stops signing login tokens and logs an error: a key the gateway
-// holds must never sign what a certificate issuer takes from the relay, nor the other way round.
+// holds must never sign what a certificate issuer takes from the relay, nor the other way round. Otherwise the login
+// key is checked (loginKeyChecked): no login token is signed before.
 func (a *Authority) loginKeyClash(keys []jose.JSONWebKey) {
 	if a.signer == nil {
 		return
@@ -307,4 +310,5 @@ func (a *Authority) loginKeyClash(keys []jose.JSONWebKey) {
 			return
 		}
 	}
+	a.loginKeyChecked.Store(true)
 }

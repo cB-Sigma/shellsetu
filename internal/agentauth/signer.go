@@ -25,8 +25,9 @@ const (
 	keyKey       = "key"
 )
 
-// errKeyNotReady: the signing key's public half has not been read from its key service yet.
-var errKeyNotReady = errors.New("the relay's signing key is not ready")
+// ErrKeyNotReady: the signing key's public half has not been read from its key service yet, or, in gateway mode, the
+// login key has not yet been checked against a key set fetched from the gateway.
+var ErrKeyNotReady = errors.New("the relay's signing key is not ready")
 
 // signer signs the relay's tokens with ES256: a P-256 key in memory, or one in a cloud key service.
 type signer interface {
@@ -109,7 +110,7 @@ func (s *serviceSigner) load(ctx context.Context) bool {
 func (s *serviceSigner) sign(ctx context.Context, digest []byte) ([]byte, error) {
 	loaded := s.loaded.Load()
 	if loaded == nil {
-		return nil, errKeyNotReady
+		return nil, ErrKeyNotReady
 	}
 	callCtx, cancel := context.WithTimeout(ctx, kms.CallWait)
 	defer cancel()

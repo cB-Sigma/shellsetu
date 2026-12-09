@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/cb-sigma/shellsetu/internal/accessapi"
+	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/certs"
 	"github.com/cb-sigma/shellsetu/internal/oidc"
 	"github.com/cb-sigma/shellsetu/pkg/respond"
@@ -248,6 +249,11 @@ func (r *Relay) refuseForIssuer(w http.ResponseWriter, issuer string, err error)
 		respond.Refusal(w, http.StatusBadGateway, codeIssuerBadAnswer, certs.ErrBadAnswer.Error())
 	default:
 		r.logger.Warn("certificate issuer unreachable while signing", keyIssuer, issuer, "cause", certs.Describe(err))
+		if errors.Is(err, agentauth.ErrKeyNotReady) {
+			// The relay's own login key is not ready yet (in gateway mode, not yet checked against the gateway's
+			// keys): soon will be.
+			w.Header().Set(headerRetryAfter, retryShortly)
+		}
 		respond.Refusal(w, http.StatusServiceUnavailable, codeIssuerUnavailable, messageIssuerUnavailable)
 	}
 }
@@ -388,8 +394,10 @@ func (r *Relay) certificateRequest(w http.ResponseWriter, req *http.Request, who
 		r.agentRefusal(w, who, http.StatusForbidden, codeAgentNotAllowed, "this agent is no longer one of this service's agents")
 		return certs.Request{}, false
 	}
-	// The token goes along for the gateway's signing (WAG_GATEWAY_SSH_SIGN); the agents' own path never passes it on.
-	return certs.Request{IDToken: bearerOf(req), PublicKey: asked.key, User: who.Email, TokenExpires: claims.Expires, Agent: agent}, true
+	// The token and the principals asked for go along for the gateway's signing (WAG_GATEWAY_SSH_SIGN); the agents'
+	// own path never passes the token on and signs the mapped principal alone.
+	return certs.Request{IDToken: bearerOf(req), PublicKey: asked.key, User: who.Email, Principals: asked.principals,
+		TokenExpires: claims.Expires, Agent: agent}, true
 }
 
 // relayAgentFields are the "certificate issued" line's fields for an agent of the relay's: which, and what its grant
