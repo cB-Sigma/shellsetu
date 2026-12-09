@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -70,33 +71,66 @@ func newAgentWorld(t *testing.T, settings func(*testing.T, *devauth.WAGIssuer) *
 // newAgentWorldLogging is newAgentWorld, its log in JSON lines (as in production) when jsonLines is set.
 func newAgentWorldLogging(t *testing.T, settings func(*testing.T, *devauth.WAGIssuer) *config.WAG, perAgent func(principal string) certs.Issuer, audience string, jsonLines bool) *agentWorld {
 	t.Helper()
-	issuer, err := devauth.NewWAGIssuer(testWIP, testRelayIssuer)
+	return startAgentWorld(t, agentWorldOptions{settings: settings, perAgent: perAgent, audience: audience, jsonLines: jsonLines})
+}
+
+// agentWorldOptions are how an agent world starts.
+type agentWorldOptions struct {
+	settings func(*testing.T, *devauth.WAGIssuer) *config.WAG
+	// perAgent makes the agents' issuer for an agent's principal (nil: the relay's own CA in memory); audience is the
+	// relay's login tokens' (empty for the relay's own CA).
+	perAgent func(principal string) certs.Issuer
+	audience string
+	// jsonLines writes the log in JSON lines, as in production.
+	jsonLines bool
+	// listener, when set, is where the relay serves, and http://<its address> is the relay's issuer identifier (the
+	// real issuers' test, where Vault, OpenBao and step-ca read its keys); unset: testRelayIssuer on any port.
+	listener net.Listener
+}
+
+// startAgentWorld starts the relay as options say.
+func startAgentWorld(t *testing.T, options agentWorldOptions) *agentWorld {
+	t.Helper()
+	relay := testRelayIssuer
+	if options.listener != nil {
+		relay = "http://" + options.listener.Addr().String()
+	}
+	issuer, err := devauth.NewWAGIssuer(testWIP, relay)
 	if err != nil {
 		t.Fatal(err)
 	}
 	logs := &syncBuffer{}
 	newLogger := newLogger
-	if jsonLines {
+	if options.jsonLines {
 		newLogger = func(out io.Writer) *slog.Logger {
 			return slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		}
 	}
-	authority, err := agentauth.New(settings(t, issuer), agentauth.Options{Logger: newLogger(logs)})
+	settings := options.settings(t, issuer)
+	settings.Issuer, settings.TokenEndpoint = relay, relay+config.WAGTokenPath
+	authority, err := agentauth.New(settings, agentauth.Options{Logger: newLogger(logs)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	perAgent := options.perAgent
 	if perAgent == nil {
 		perAgent = localAgentCA(t)
 	}
 	targets := []Target{{ID: "web-1", Name: "web-1", Host: "192.0.2.10"}, {ID: "web-2", Name: "web-2", Host: "192.0.2.11"},
 		{ID: "db-1", Name: "db-1", Host: "192.0.2.12"}, {ID: "api-1", Name: "api-1", Host: "192.0.2.13"}}
 	access := &Access{
-		Verifier:          refuseEveryone{},
-		Agents:            &AgentPolicy{Targets: []string{"web-*", "db-1"}, MaxSession: time.Minute, MaxPerPerson: 4, MaxSessions: 10, TicketsPerMinute: 4, CertificatesPerMinute: 6},
-		Certificates:      certs.NewService(perAgent("someone"), newLogger(logs)),
-		AgentCertificates: certs.NewService(agentauth.NewCertificateIssuer(authority, audience, perAgent(""), perAgent), newLogger(logs)),
+		Verifier:                 refuseEveryone{},
+		Agents:                   &AgentPolicy{Targets: []string{"web-*", "db-1"}, MaxSession: time.Minute, MaxPerPerson: 4, MaxSessions: 10, TicketsPerMinute: 4, CertificatesPerMinute: 6},
+		Certificates:             certs.NewService(perAgent("someone"), newLogger(logs)),
+		AgentCertificates:        certs.NewService(agentauth.NewCertificateIssuer(authority, options.audience, perAgent(""), perAgent), newLogger(logs)),
+		AgentCertificatesWAGOnly: true,
 	}
-	server := httptest.NewServer(NewRouter(Deps{Logger: newLogger(logs), Relay: NewRelay(newLogger(logs), targets, 8, nil), Access: access, WAG: authority}))
+	server := httptest.NewUnstartedServer(NewRouter(Deps{Logger: newLogger(logs), Relay: NewRelay(newLogger(logs), targets, 8, nil), Access: access, WAG: authority}))
+	if options.listener != nil {
+		server.Listener.Close()
+		server.Listener = options.listener
+	}
+	server.Start()
 	t.Cleanup(server.Close)
 	return &agentWorld{issuer: issuer, authority: authority, access: access, server: server, logs: logs}
 }
@@ -244,6 +278,62 @@ func TestARelayAgentIsNoPerson(t *testing.T) {
 	}
 }
 
+// personNamed is a person's sign-in that takes any token as the person called user (an agent of the agent app's
+// when agent is set).
+type personNamed struct {
+	user  string
+	agent bool
+}
+
+func (p personNamed) Verify(context.Context, string) (oidc.Claims, error) {
+	return oidc.Claims{Subject: "subject-1", User: p.user, Expires: time.Now().Add(time.Hour), CLI: p.agent, Agent: p.agent}, nil
+}
+func (personNamed) Metadata(context.Context) (oidc.Metadata, error) { return oidc.Metadata{}, nil }
+func (personNamed) Known() (oidc.Metadata, bool)                    { return oidc.Metadata{}, false }
+
+func TestAPersonCannotPassForARelayAgent(t *testing.T) {
+	w := newAgentWorld(t, agentSettings, nil, "")
+	for _, name := range []string{"wag:deploy", "WAG:deploy"} {
+		w.access.Verifier = personNamed{user: name}
+		if status, body := w.call(t, http.MethodGet, "/api/v1/targets", "a-person's-token", nil); status != http.StatusForbidden || body["code"] != codeUserNameReserved {
+			t.Errorf("%s: %d %v", name, status, body)
+		}
+		if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", agentKeyBody(t)); status != http.StatusForbidden || body["code"] != codeUserNameReserved {
+			t.Errorf("%s, a certificate: %d %v", name, status, body)
+		}
+	}
+	if !strings.Contains(w.logs.String(), `msg="sign-in refused: the name is reserved for agents"`) {
+		t.Errorf("log: %s", w.logs)
+	}
+	w.access.Verifier = personNamed{user: "alice"}
+	if status, body := w.call(t, http.MethodGet, "/api/v1/targets", "a-person's-token", nil); status != http.StatusOK {
+		t.Errorf("alice: %d %v", status, body)
+	}
+}
+
+func TestARelayAgentGetsNoCertificateWithAnAccessService(t *testing.T) {
+	w := newAgentWorld(t, agentSettings, nil, "")
+	w.access.Directory = noDirectory{}
+	if status, body := w.call(t, http.MethodPost, certificatesPath, w.tokenFor(t, "agent-1"), agentKeyBody(t)); status != http.StatusForbidden || body["code"] != codeAgentPolicyRequired {
+		t.Errorf("%d %v", status, body)
+	}
+	if strings.Contains(w.logs.String(), "certificate issued") {
+		t.Errorf("a certificate was signed: %s", w.logs)
+	}
+}
+
+func TestTheAgentAppsAgentsAreToldTheAgentsPathIsWAGs(t *testing.T) {
+	w := newAgentWorld(t, agentSettings, nil, "")
+	w.access.Verifier = personNamed{user: "bot", agent: true}
+	if status, body := w.call(t, http.MethodPost, certificatesPath, "an-agent-app-token", agentKeyBody(t)); status != http.StatusForbidden || body["code"] != codeAgentCertificatesOff {
+		t.Errorf("%d %v", status, body)
+	}
+	logged := w.logs.String()
+	if !strings.Contains(logged, `msg="agent refused" reason=agent_certificates_off`) || strings.Contains(logged, "certificate refused by the issuer") {
+		t.Errorf("log: %s", logged)
+	}
+}
+
 // noDirectory is an access service that is never reached in these tests.
 type noDirectory struct{}
 
@@ -321,7 +411,7 @@ func checkLoginClaims(t *testing.T, seen []map[string]any, audience string) {
 		t.Fatalf("logins %v", seen)
 	}
 	claims := seen[0]
-	if claims["iss"] != testRelayIssuer || claims["sub"] != "deploy" || claims["aud"] != audience || claims["principal"] != "agent-deploy" ||
+	if claims["iss"] != testRelayIssuer || claims["sub"] != "wag:deploy" || claims["aud"] != audience || claims["token_use"] != agentauth.IssuerTokenUse || claims["principal"] != "agent-deploy" ||
 		claims["registration"] != "agents" || claims["workspace"] != "wrkspc_1" || claims["agent_id"] != "agent-1" ||
 		claims["exp"].(float64)-claims["iat"].(float64) != 60 || claims["wag"] != nil || claims["scope"] != nil || claims["tenant"] != nil {
 		t.Errorf("the issuer saw %v", claims)

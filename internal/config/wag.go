@@ -129,6 +129,9 @@ func (l *loader) wag(cfg Config) *WAG {
 	if cfg.PublicHost != "" && cfg.Agents != nil {
 		w.Registrations, w.RegistrationNames, w.Agents = l.wagRegistrations(w, cfg, problems)
 	}
+	if problem := issuerAudienceProblem(w, cfg); problem != "" {
+		problems.add("%s", problem)
+	}
 	if len(problems.found) > 0 {
 		for _, problem := range problems.found {
 			l.warn(problem + wagOff)

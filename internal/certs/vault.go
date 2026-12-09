@@ -28,6 +28,9 @@ type VaultOptions struct {
 	SignPath string
 	// Principals, when set, are asked for as valid_principals (comma-separated).
 	Principals string
+	// KeyIDFromUser asks for the request's User as the certificate's key ID (key_id; the role must allow_user_key_ids):
+	// only on the agents' role, where the relay alone can log in and User is "wag:<name>".
+	KeyIDFromUser bool
 	// Logger receives a warning when a token could not be revoked; nil is slog.Default().
 	Logger *slog.Logger
 	// Transport, when set, carries the requests (tests); nil is http.DefaultTransport.
@@ -140,7 +143,7 @@ func (v *Vault) Sign(ctx context.Context, request Request) (*ssh.Certificate, er
 		return nil, err
 	}
 	defer v.revoke(token)
-	return v.sign(ctx, token, request.PublicKey)
+	return v.sign(ctx, token, request)
 }
 
 func (v *Vault) login(ctx context.Context, jwt string) (string, error) {
@@ -163,10 +166,14 @@ func (v *Vault) login(ctx context.Context, jwt string) (string, error) {
 	return answer.Auth.ClientToken, nil
 }
 
-func (v *Vault) sign(ctx context.Context, token string, key ssh.PublicKey) (*ssh.Certificate, error) {
+func (v *Vault) sign(ctx context.Context, token string, request Request) (*ssh.Certificate, error) {
+	key := request.PublicKey
 	payload := map[string]string{"public_key": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), "cert_type": "user"}
 	if v.options.Principals != "" {
 		payload["valid_principals"] = v.options.Principals
+	}
+	if v.options.KeyIDFromUser {
+		payload["key_id"] = request.User
 	}
 	req, err := jsonRequest(ctx, v.options.Addr+"/v1/"+v.options.SignPath, payload)
 	if err != nil {

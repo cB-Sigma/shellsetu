@@ -62,8 +62,19 @@ func (a *Authority) mapAgent(grant *wag.Grant) (config.WAGAgent, bool) {
 
 // matches: every match an entry sets holds for the grant.
 func matches(agent config.WAGAgent, grant *wag.Grant) bool {
-	return agent.Registration == grant.Registration && optional(agent.AgentID, grant.AgentID) && optional(agent.Subject, grant.Subject) &&
-		optional(agent.Workspace, grant.Workspace) && optional(agent.Tenant, grant.Agent.Tenant)
+	return matchesNamed(agent, grantNames{registration: grant.Registration, agentID: grant.AgentID, subject: grant.Subject,
+		workspace: grant.Workspace, tenant: grant.Agent.Tenant})
+}
+
+// grantNames are what a grant says about its agent, as the mapping matches it and as access tokens carry it.
+type grantNames struct {
+	registration, agentID, subject, workspace, tenant string
+}
+
+// matchesNamed: every match an entry sets holds for names.
+func matchesNamed(agent config.WAGAgent, names grantNames) bool {
+	return agent.Registration == names.registration && optional(agent.AgentID, names.agentID) && optional(agent.Subject, names.subject) &&
+		optional(agent.Workspace, names.workspace) && optional(agent.Tenant, names.tenant)
 }
 
 // optional: want is unset, or got is it.
@@ -114,19 +125,23 @@ func (a *Authority) IsAccessToken(token string) bool {
 
 // VerifyAccessToken checks one of the relay's access tokens: ES256 under the relay's key, type at+jwt, issued by the
 // relay, within its time, for a resource a registration lists, naming an agent that the configuration still maps the
-// same way. Anything else is ErrNotAnAccessToken.
+// same way: the entry of that name still matches the grant the token was issued for (registration, agent_id, sub,
+// workspace, tenant), so a name given to another agent does not take the earlier one's tokens. Anything else is
+// ErrNotAnAccessToken.
 func (a *Authority) VerifyAccessToken(token string) (Agent, error) {
 	claims, err := a.verifiedClaims(token)
 	if err != nil {
 		return Agent{}, err
 	}
 	agent, ok := a.agentNamed(claims.Agent)
-	if !ok || claims.Subject != SubjectPrefix+agent.Name || claims.WAG[keyRegistration] != agent.Registration {
+	names := grantNames{registration: claims.WAG[keyRegistration], agentID: claims.WAG[keyAgentID], subject: claims.WAG[keySubject],
+		workspace: claims.WAG[keyWorkspace], tenant: claims.WAG[keyTenant]}
+	if !ok || claims.Subject != SubjectPrefix+agent.Name || !matchesNamed(agent, names) {
 		return Agent{}, ErrNotAnAccessToken
 	}
 	return Agent{
-		Name: agent.Name, Registration: agent.Registration, Workspace: claims.WAG["workspace"], AgentID: claims.WAG["agent_id"],
-		Tenant: claims.WAG["tenant"], Principal: agent.Principal, Targets: slices.Clone(agent.Targets), Expires: time.Unix(claims.Expires, 0),
+		Name: agent.Name, Registration: agent.Registration, Workspace: names.workspace, AgentID: names.agentID,
+		Tenant: names.tenant, Principal: agent.Principal, Targets: slices.Clone(agent.Targets), Expires: time.Unix(claims.Expires, 0),
 	}, nil
 }
 
@@ -176,31 +191,22 @@ func decodePart(part string, into any) error {
 	return json.Unmarshal(raw, into)
 }
 
+// IssuerTokenUse is the token_use claim of the relay's login tokens, which the agents' Vault or OpenBao role and
+// step-ca provisioner require (bound_claims, the SSH template): the relay's access tokens, signed by the same key, have
+// none.
+const IssuerTokenUse = "issuer_login"
+
 // IssuerToken is a login token of the relay's for agent at a certificate issuer (Vault's, OpenBao's or step-ca's agent
-// path): ES256 under the relay's key, for audience, valid for a minute, naming the agent and the one principal its
-// certificate may carry. The agent's grant and access token never leave the relay.
+// path): ES256 under the relay's key, for audience, valid for a minute, token_use issuer_login, naming the agent
+// ("wag:<name>") and the one principal its certificate may carry. The agent's grant and access token never leave the
+// relay.
 func (a *Authority) IssuerToken(ctx context.Context, agent Agent, audience string) (string, error) {
 	now := a.now()
 	return a.sign(ctx, "JWT", map[string]any{
-		"iss": a.issuer, "sub": agent.Name, "aud": audience, "iat": now.Unix(), "nbf": now.Unix(),
-		"exp": now.Add(issuerTokenLifetime).Unix(), "jti": randomID(), "principal": agent.Principal,
-		keyRegistration: agent.Registration, "workspace": agent.Workspace, "agent_id": agent.AgentID,
+		"iss": a.issuer, "sub": SubjectPrefix + agent.Name, "aud": audience, "iat": now.Unix(), "nbf": now.Unix(),
+		"exp": now.Add(issuerTokenLifetime).Unix(), "jti": randomID(), "token_use": IssuerTokenUse, "principal": agent.Principal,
+		keyRegistration: agent.Registration, keyWorkspace: agent.Workspace, keyAgentID: agent.AgentID,
 	})
-}
-
-// listedResources are the resources the registrations' policies list: the only audiences an access token may have.
-func listedResources(registrations []json.RawMessage) []string {
-	var resources []string
-	for _, raw := range registrations {
-		var registration struct {
-			Policy struct {
-				Resources []string `json:"resources"`
-			} `json:"policy"`
-		}
-		_ = json.Unmarshal(raw, &registration)
-		resources = append(resources, registration.Policy.Resources...)
-	}
-	return resources
 }
 
 // Mapped is the agent called name as the configuration maps it now: its principal and targets; ok is false when no

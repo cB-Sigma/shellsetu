@@ -82,7 +82,7 @@ func TestAnAgentsPrincipalIsNoPersons(t *testing.T) {
 	if personPrincipal("agent-x", fixed) || !personPrincipal("deploy", fixed) {
 		t.Error("the local CA's fixed principals are not told apart")
 	}
-	if !personPrincipal("ops", Access{Vault: &Vault{Principals: "dev,ops"}}) || personPrincipal("agent-x", Access{Vault: &Vault{Principals: "dev,ops"}}) {
+	if !personPrincipal("ops", Access{Vault: &Vault{Principals: "dev, ops"}}) || personPrincipal("agent-x", Access{Vault: &Vault{Principals: "dev, ops"}}) {
 		t.Error("VAULT_PRINCIPALS are not told apart")
 	}
 	if !personPrincipal("ops", Access{StepCA: &StepCA{Principals: []string{"ops"}}}) {
@@ -97,21 +97,65 @@ func TestTheAgentsCertificatePathIsRead(t *testing.T) {
 		return l.wagCertificates(access, problems), problems.found
 	}
 	vault := Access{CertIssuer: IssuerVault, Vault: &Vault{JWTMount: "jwt", SSHSignPath: "ssh/sign/people"}}
-	if c, problems := read(nil, vault); c == nil || len(problems) != 3 {
+	if c, problems := read(nil, vault); c == nil || len(problems) != 4 {
 		t.Errorf("vault without settings: %+v %v", c, problems)
 	}
-	c, problems := read(map[string]string{keyWAGIssuerAudience: "vault-agents", keyWAGVaultMount: "jwt-agents", keyWAGVaultRole: "agents"}, vault)
-	if len(problems) != 0 || c.IssuerAudience != "vault-agents" || c.VaultMount != "jwt-agents" || c.VaultRole != "agents" || c.VaultSignPath != "ssh/sign/people" {
+	good := map[string]string{keyWAGIssuerAudience: "vault-agents", keyWAGVaultMount: "/jwt-agents/", keyWAGVaultRole: "agents",
+		keyWAGVaultSignPath: "ssh-agents/sign/agents/"}
+	c, problems := read(good, vault)
+	if len(problems) != 0 || c.IssuerAudience != "vault-agents" || c.VaultMount != "jwt-agents" || c.VaultRole != "agents" || c.VaultSignPath != "ssh-agents/sign/agents" {
 		t.Errorf("vault: %+v %v", c, problems)
 	}
-	if _, problems := read(map[string]string{keyWAGIssuerAudience: "a", keyWAGVaultMount: "jwt", keyWAGVaultRole: "agents"}, vault); len(problems) != 1 ||
-		!strings.Contains(problems[0], "is VAULT_JWT_MOUNT") {
-		t.Errorf("the people's mount: %v", problems)
+	for name, change := range map[string]struct{ key, value, want string }{
+		"the people's mount":     {keyWAGVaultMount, "jwt/", "is VAULT_JWT_MOUNT"},
+		"the people's sign path": {keyWAGVaultSignPath, "/ssh/sign/people", "is VAULT_SSH_SIGN_PATH"},
+		"a path that climbs":     {keyWAGVaultSignPath, "ssh/../sign", "is not a path"},
+		"a role that is no name": {keyWAGVaultRole, "agents role", "is not a role name"},
+	} {
+		settings := map[string]string{}
+		for k, v := range good {
+			settings[k] = v
+		}
+		settings[change.key] = change.value
+		if _, problems := read(settings, vault); len(problems) != 1 || !strings.Contains(problems[0], change.want) {
+			t.Errorf("%s: %v", name, problems)
+		}
 	}
 	if c, problems := read(map[string]string{keyWAGIssuerAudience: "stepca-agents"}, Access{CertIssuer: IssuerStepCA}); c == nil || len(problems) != 0 {
 		t.Errorf("step-ca: %+v %v", c, problems)
 	}
 	if c, problems := read(nil, Access{CertIssuer: IssuerLocal}); c != nil || len(problems) != 0 {
 		t.Errorf("the relay's own CA: %+v %v", c, problems)
+	}
+}
+
+func TestTheAgentsLoginAudienceIsTheirsAlone(t *testing.T) {
+	registration, _ := json.Marshal(map[string]any{"id": "agents", "policy": map[string]any{"resources": []string{"https://ssh.example.com/mcp"}}})
+	w := &WAG{Issuer: "https://ssh.example.com", TokenEndpoint: "https://ssh.example.com" + WAGTokenPath, Registrations: []json.RawMessage{registration}}
+	cfg := Config{Access: Access{SignIn: SignIn{ClientID: "page", Audience: "people"}, CLI: &CLISignIn{ClientID: "cli", Resource: "https://ssh.example.com", AgentClientID: "agent-app"}}}
+	for _, audience := range []string{"https://ssh.example.com/mcp", "https://ssh.example.com", "page", "people", "cli", "agent-app", w.TokenEndpoint} {
+		w.Certificates = &WAGCertificates{IssuerAudience: audience}
+		if problem := issuerAudienceProblem(w, cfg); !strings.Contains(problem, "an audience other tokens have") {
+			t.Errorf("%s: %q", audience, problem)
+		}
+	}
+	w.Certificates = &WAGCertificates{IssuerAudience: "shellsetu-agents"}
+	if problem := issuerAudienceProblem(w, cfg); problem != "" {
+		t.Errorf("its own: %q", problem)
+	}
+}
+
+func TestAnAgentsPrincipalMayBeNoPersonsFixedPrincipal(t *testing.T) {
+	registration := []json.RawMessage{json.RawMessage(`{"id": "agents"}`)}
+	agents := &Agents{Targets: []string{"web-*"}}
+	for name, access := range map[string]Access{
+		"LOCAL_CA_PRINCIPALS":  {LocalCA: &LocalCA{Principals: []string{"deploy"}}},
+		"VAULT_SSH_PRINCIPALS": {Vault: &Vault{Principals: "ops, deploy"}},
+		"STEP_CA_PRINCIPALS":   {StepCA: &StepCA{Principals: []string{"deploy"}}},
+	} {
+		entry, _ := json.Marshal(agentEntry(map[string]any{"principal": "deploy"}))
+		if _, problem := wagAgents([]json.RawMessage{entry}, registration, Config{Access: access, Agents: agents}); !strings.Contains(problem, "a person's certificate can carry") {
+			t.Errorf("%s: %q", name, problem)
+		}
 	}
 }

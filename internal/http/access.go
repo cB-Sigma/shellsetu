@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cb-sigma/shellsetu/internal/accessapi"
+	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/certs"
 	"github.com/cb-sigma/shellsetu/internal/mesh"
 	"github.com/cb-sigma/shellsetu/internal/oidc"
@@ -129,6 +130,9 @@ type Access struct {
 	// principal, a few minutes): the seam of a certificate issuer's agent path. Nil: no certificate is signed for an
 	// agent, which then logs in with a key of its own (docs/GUIDE.md, "Agents").
 	AgentCertificates *certs.Service
+	// AgentCertificatesWAGOnly: AgentCertificates signs only for the relay's own agents (WAG), so an agent of the
+	// agent app (OIDC_AGENT_CLIENT_ID) is refused before it is asked.
+	AgentCertificatesWAGOnly bool
 
 	tickets ticketBox
 	// signings bounds how often one person has a certificate signed; issued remembers what was signed for whom.
@@ -413,9 +417,25 @@ func (r *Relay) signedIn(w http.ResponseWriter, req *http.Request) (accessapi.Pe
 		respond.Refusal(w, http.StatusUnauthorized, codeSignInRequired, refusedSignIn(err))
 		return accessapi.Person{}, oidc.Claims{}, false
 	}
-	return accessapi.Person{
+	who := accessapi.Person{
 		Email: claims.User, Identity: claims.Identity, Principal: claims.Principal, ClientAddress: clientAddress(req, access.TrustedProxies),
-	}, claims, true
+	}
+	return who, claims, !r.reservedForAgents(w, who)
+}
+
+// codeUserNameReserved refuses a person whose sign-in name is one the relay's agents are known by.
+const codeUserNameReserved = "user_name_reserved"
+
+// reservedForAgents refuses, while WAG is on, a person whose sign-in name starts with "wag:": the relay's agents are
+// known by such names in logs, events, limits and the certificates it vouches for, and a name a person can edit at
+// some issuers must never pass for one. It reports whether it refused, and has then answered.
+func (r *Relay) reservedForAgents(w http.ResponseWriter, who accessapi.Person) bool {
+	if r.wag == nil || !strings.HasPrefix(strings.ToLower(who.Email), agentauth.SubjectPrefix) {
+		return false
+	}
+	r.logger.Warn("sign-in refused: the name is reserved for agents", r.personFields(who)...)
+	respond.Refusal(w, http.StatusForbidden, codeUserNameReserved, "this sign-in name is reserved for the service's agents; ask an administrator")
+	return true
 }
 
 // refusedSignIn is what a person is told about a token the relay refused: why, where it is their sign-in's age.

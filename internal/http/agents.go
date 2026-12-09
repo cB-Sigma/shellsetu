@@ -388,8 +388,12 @@ func (r *Relay) agentCertificateAllowed(w http.ResponseWriter, who accessapi.Per
 	case r.access.AgentCertificates == nil:
 		r.agentRefusal(w, who, http.StatusForbidden, codeAgentCertificatesOff, "this service signs no certificates for agents; an agent logs in with a key of its own")
 		return false
+	case who.Agent == "" && r.access.AgentCertificatesWAGOnly:
+		r.agentRefusal(w, who, http.StatusForbidden, codeAgentCertificatesOff,
+			"this service signs certificates only for its agents with a Workload Authorization Grant; this agent logs in with a key of its own")
+		return false
 	}
-	return true
+	return r.relayAgentNeedsNoDirectory(w, who)
 }
 
 func (r *Relay) certificateRateAllows(policy *AgentPolicy, who accessapi.Person) bool {

@@ -51,7 +51,7 @@ func agentCertificates(logger *slog.Logger, cfg config.Config, authority *agenta
 		return
 	}
 	issuer := agentauth.NewCertificateIssuer(authority, audience, perAgent(""), perAgent)
-	access.AgentCertificates = certs.NewService(issuer, logger)
+	access.AgentCertificates, access.AgentCertificatesWAGOnly = certs.NewService(issuer, logger), true
 	logger.Info("agents' certificates are signed on an agents' path", "issuer", issuer.Name(), "agents", len(cfg.WAG.Agents))
 }
 
@@ -79,7 +79,7 @@ func agentVault(logger *slog.Logger, access config.Access, agents *config.WAGCer
 	return func(principal string) certs.Issuer {
 		options := certs.VaultOptions{
 			Name: access.CertIssuer, Addr: vault.Addr, JWTMount: agents.VaultMount, JWTRole: agents.VaultRole, SignPath: agents.VaultSignPath,
-			Principals: principal, Logger: logger,
+			Principals: principal, KeyIDFromUser: true, Logger: logger,
 		}
 		if ca := vault.CA; ca != nil {
 			options.ExtraRoots, options.Misconfigured = ca.Certificates, ca.Problem
