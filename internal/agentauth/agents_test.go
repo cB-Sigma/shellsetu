@@ -1,11 +1,13 @@
 package agentauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +189,26 @@ func TestANameGivenToAnotherAgentDoesNotTakeTheEarlierOnesTokens(t *testing.T) {
 	same.Subject = "wimse://example.test/agent/agent-1"
 	if _, err := testAuthority(t, issuer, key, &now, same).VerifyAccessToken(token); err != nil {
 		t.Errorf("the same agent, matched on its subject too: %v", err)
+	}
+}
+
+func TestAnUnmappedGrantIsLoggedWithWhatMapsIt(t *testing.T) {
+	issuer, now := newIssuer(t), time.Now()
+	a := testAuthority(t, issuer, nil, &now)
+	var logged bytes.Buffer
+	a.logger = slog.New(slog.NewTextHandler(&logged, nil))
+	grant := issuer.Mint(devauth.Grant{})
+	if _, err := a.Exchange(context.Background(), grant, testResource, nil); err == nil {
+		t.Fatal("an unmapped grant was taken")
+	}
+	line := logged.String()
+	for _, want := range []string{`msg="WAG refused"`, "reason=agent_not_mapped", "registration=agents", "agent_id=agent-1",
+		"sub=wimse://example.test/agent/agent-1", "workspace=wrkspc_1", "tenant="} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the line lacks %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, grant) || strings.Contains(line, strings.Split(grant, ".")[1]) {
+		t.Error("the grant was logged")
 	}
 }

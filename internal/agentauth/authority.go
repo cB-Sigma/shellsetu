@@ -202,7 +202,9 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 	agent, ok := a.mapAgent(grant)
 	if !ok {
 		refusal := notMapped(grant)
-		a.logRefusal(refusal)
+		// What the grant says about the agent (never the grant itself), for the administrator to map it.
+		a.logRefusal(refusal, keyRegistration, grant.Registration, keyAgentID, grant.AgentID, "sub", grant.Subject, keyWorkspace, grant.Workspace,
+			keyTenant, grant.Agent.Tenant)
 		return Token{}, refusal
 	}
 	token, err := a.issue(ctx, grant, agent.Name, resource, scopes)
@@ -230,7 +232,7 @@ func httpsResource(resource string) bool {
 }
 
 // logRefusal logs why a grant was refused: its reason code and who must act, never the grant.
-func (a *Authority) logRefusal(err error) {
+func (a *Authority) logRefusal(err error, about ...any) {
 	refusal := wag.AsError(err)
 	if refusal == nil {
 		a.logger.Info(messageRefused, logReason, "internal")
@@ -240,7 +242,7 @@ func (a *Authority) logRefusal(err error) {
 	if refusal.Err != nil {
 		fields = append(fields, logCause, refusal.Err.Error())
 	}
-	a.logger.Info(messageRefused, fields...)
+	a.logger.Info(messageRefused, append(fields, about...)...)
 }
 
 // issue signs the access token: for resource only, as long as the configured lifetime, never longer than the grant

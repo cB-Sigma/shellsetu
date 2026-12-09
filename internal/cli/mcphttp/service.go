@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,10 @@ func New(settings Settings, options Options) (*Service, error) {
 	}
 	var seed map[string]remote.KnownHost
 	if settings.KnownHostsFile != "" {
+		// A file that is not there would trust no server, silently: every call would fail on an unknown host.
+		if _, err := os.Stat(settings.KnownHostsFile); err != nil {
+			return nil, fmt.Errorf("--known-hosts %s cannot be read: %w", settings.KnownHostsFile, err)
+		}
 		var err error
 		if seed, err = remote.ReadKnownHostsFile(settings.KnownHostsFile); err != nil {
 			return nil, err

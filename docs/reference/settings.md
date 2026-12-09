@@ -62,8 +62,8 @@ See [Command-line client](../terminal-and-agents/cli.md) and [AI agents](../term
 
 ## AI agents with WAG
 
-The relay as the authorization server for agents with a Workload Authorization Grant (Claude Managed Agents, Claude
-Tag). See [AI agents with WAG](../terminal-and-agents/wag.md); the remote MCP service's own settings are its flags.
+The relay as the authorization server for agents with a Workload Authorization Grant, from a platform such as Claude
+Managed Agents or Claude Tag. See [AI agents with WAG](../terminal-and-agents/wag.md); the remote MCP service's own settings are its flags.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ Tag). See [AI agents with WAG](../terminal-and-agents/wag.md); the remote MCP se
 | `WAG_RELAY_RESOURCES` | unset: none | the resources whose access tokens the relay's agent API takes: the remote MCP service's |
 | `RELAY_SIGNING_KEY` | unset | **secret** (a file) or a key service: `file:/path` (P-256), `awskms:`, `gcpkms:`, `azurekv:` |
 | `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m` |
-| `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests per client network per minute |
+| `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests per client network per minute, `10` to `6000` |
 | `WAG_REPLAY_REDIS_URL` | unset: memory | **secret**: `redis://` or `rediss://` where used grants are remembered; needed above one replica |
 | `RELAY_REPLICAS` | `1` | relays behind one address; above 1, WAG needs `WAG_REPLAY_REDIS_URL` |
 | `WAG_ISSUER_AUDIENCE` | unset | the audience of the relay's login tokens for your CA's agents' role or provisioner; required with Vault, OpenBao or step-ca |

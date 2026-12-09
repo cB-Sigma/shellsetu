@@ -110,8 +110,9 @@ browser tab                                    ShellSetu                        
 - **Access services and meshes** (optional): servers, authorization and a session record from your own
   [access service](docs/ACCESS_SERVICE.md), and device checks or server discovery through NetBird or Tailscale.
 - **Command-line client and MCP server** (`shellsetu`), using the relay exactly as the page does.
-- **AI agents with their own identity** (WAG): agents on Claude Managed Agents or Claude Tag reach your servers through
-  a remote MCP service, with a certificate from your CA for an account of their own, and no secret to store.
+- **AI agents with their own identity** (WAG): agents on a platform that signs Workload Authorization Grants, such as
+  Claude Managed Agents or Claude Tag, reach your servers through a remote MCP service, with a certificate from your
+  CA for an account of their own, and no secret to store.
 - **Post-quantum key exchange** where the server offers it, shown per session.
 
 ## Quick start

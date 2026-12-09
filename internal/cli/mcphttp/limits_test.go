@@ -270,3 +270,11 @@ func (s *Service) closeAll() {
 		}
 	}
 }
+
+func TestAKnownHostsFileThatIsNotThereIsRefused(t *testing.T) {
+	settings := Settings{Relay: "https://ssh.example.com", Resource: "https://mcp.example.com/mcp", Listen: "127.0.0.1:0",
+		KnownHostsFile: t.TempDir() + "/missing.json"}.WithDefaults()
+	if _, err := New(settings, Options{}); err == nil || !strings.Contains(err.Error(), "--known-hosts") {
+		t.Errorf("%v", err)
+	}
+}

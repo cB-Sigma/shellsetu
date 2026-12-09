@@ -1,8 +1,9 @@
-# AI agents with WAG (Claude)
+# AI agents with WAG
 
 WAG is live in Claude today (public beta in Claude Tag, private beta in Claude Managed Agents) and is described in an
 individual Internet-Draft at the IETF. With it, an AI agent on a platform reaches your servers **as an identity of its
-own**: no key, password or token to store, and nobody's account. ShellSetu plugs it into what you already run:
+own**: no key, password or token to store, and nobody's account. Claude Managed Agents and Claude Tag are such
+platforms today; any platform that signs Workload Authorization Grants can be registered the same way. ShellSetu plugs it into what you already run:
 
 - **your relay** is the authorization server: it trusts the platforms you register, maps each of their agents to an
   agent of yours, and holds it to your agent policy;
@@ -12,7 +13,7 @@ own**: no key, password or token to store, and nobody's account. ShellSetu plugs
 
 ```mermaid
 flowchart LR
-  platform["Claude Managed Agents<br/>or Claude Tag"] -- "grant" --> relay["Your relay<br/>(authorization server)"]
+  platform["Agent platform<br/>(such as Claude Managed Agents, Claude Tag)"] -- "grant" --> relay["Your relay<br/>(authorization server)"]
   relay -- "access token" --> platform
   platform -- "MCP + token" --> mcp["shellsetu mcp serve --http"]
   mcp -- "same token" --> relay
@@ -48,7 +49,7 @@ the test suite; [Troubleshooting WAG](../GUIDE.md#troubleshooting-wag) lists eve
 | | `shellsetu mcp` with a person's sign-in | The agent app (`OIDC_AGENT_CLIENT_ID`) | WAG |
 | --- | --- | --- | --- |
 | Who it is | the person | the person's agent | the platform's agent, mapped to one of yours |
-| Where it runs | the person's machine | the person's machine | the platform (Claude) |
+| Where it runs | the person's machine | the person's machine | the agent's platform |
 | Credential | the person's sign-in | the agent app's sign-in | a grant signed by the platform, exchanged at the relay |
 | Certificate | none: it logs in with a key the person gives it | none: a key the person gives it | one principal of the agent's own, signed by your CA |
 
