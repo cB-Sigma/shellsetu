@@ -51,7 +51,7 @@ func (r *Relay) sessionEvent(granted grant, live *liveSession, started time.Time
 		session.ClientKind, session.CredentialKind = granted.kind.claimed.logged(), granted.kind.credentialKind()
 	}
 	if granted.kind.agent() {
-		session.Subject = granted.person.Principal
+		session.Subject, session.ViaClient = granted.person.Principal, granted.person.ViaClient
 	}
 	if claim := granted.certificate; claim.serial != "" || claim.fingerprint != "" {
 		session.Certificate = &events.SessionCertificate{Serial: claim.serial, Fingerprint: claim.fingerprint, Verified: claim.verified}
@@ -88,7 +88,7 @@ func (r *Relay) emitIssued(issued issuedCertificate, issuer string) {
 		return
 	}
 	r.emit(events.Event{Type: events.TypeCertificateIssued, Certificate: &events.Certificate{
-		User: issued.user, Serial: issued.serial, Fingerprint: issued.fingerprint, ValidBefore: issued.validBefore.UTC(), Issuer: issuer,
+		User: issued.user, ViaClient: issued.client, Serial: issued.serial, Fingerprint: issued.fingerprint, ValidBefore: issued.validBefore.UTC(), Issuer: issuer,
 	}})
 }
 

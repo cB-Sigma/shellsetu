@@ -30,11 +30,19 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// argServer is the tools' argument that names a server.
-const argServer = "server"
+// argServer is the tools' argument that names a server; toolRun and argCommand are the tool that runs a command and
+// its argument.
+const (
+	argServer  = "server"
+	toolRun    = "run_command"
+	argCommand = "command"
+)
 
 type options struct {
 	resource, relay, mint, target, unmapped, otherResource, ca string
+	// person, when set, runs the ID-JAG checks instead: as ada via each client (basicClient with basicSecret,
+	// keyClient with a client assertion), on the server person.
+	person, basicClient, basicSecret, keyClient string
 }
 
 func main() {
@@ -53,6 +61,10 @@ func main() {
 	flag.StringVar(&o.unmapped, "unmapped", "dev", "a server it does not")
 	flag.StringVar(&o.otherResource, "other-resource", "https://other.e2e.test/mcp", "another resource of the registration's")
 	flag.StringVar(&o.ca, "ca", "", "the service's TLS certificate (made by `mcpclient cert`), trusted for it")
+	flag.StringVar(&o.person, "person", "", "ID-JAG: the server ada reaches through a client")
+	flag.StringVar(&o.basicClient, "basic-client", "", "ID-JAG: the client_secret_basic client")
+	flag.StringVar(&o.basicSecret, "basic-secret", "", "ID-JAG: its secret (the suite's own, nothing real)")
+	flag.StringVar(&o.keyClient, "key-client", "", "ID-JAG: the private_key_jwt client")
 	flag.Parse()
 	if err := trust(o.ca); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -69,7 +81,11 @@ func main() {
 		}
 		fmt.Printf("PASS\t%s\t%s\n", name, detail)
 	}
-	run(ctx, o, report)
+	if o.person != "" {
+		runPerson(ctx, o, report)
+	} else {
+		run(ctx, o, report)
+	}
 	if failed {
 		os.Exit(1)
 	}
@@ -105,7 +121,7 @@ func agentChecks(ctx context.Context, o options, session *mcp.ClientSession, rep
 		err = fmt.Errorf("listed %s", listed)
 	}
 	report("list_servers lists only the mapped servers", err, "")
-	ran, err := call(ctx, session, "run_command", map[string]any{argServer: o.target, "command": "echo agent-was-here"})
+	ran, err := call(ctx, session, toolRun, map[string]any{argServer: o.target, argCommand: "echo agent-was-here"})
 	if err == nil && !strings.Contains(ran, "agent-was-here") {
 		err = fmt.Errorf("answered %s", ran)
 	}
@@ -118,7 +134,7 @@ func agentChecks(ctx context.Context, o options, session *mcp.ClientSession, rep
 		err = fmt.Errorf("read %s", read)
 	}
 	report("read_file reads what write_file wrote", err, "")
-	refused, err := call(ctx, session, "run_command", map[string]any{argServer: o.unmapped, "command": "echo should-not-run"})
+	refused, err := call(ctx, session, toolRun, map[string]any{argServer: o.unmapped, argCommand: "echo should-not-run"})
 	if err == nil || strings.Contains(refused, "should-not-run") {
 		err = errors.New("a server outside the mapping was reached")
 	} else {
@@ -273,4 +289,97 @@ func trust(file string) error {
 	http.DefaultTransport = transport
 	http.DefaultClient = &http.Client{Transport: transport}
 	return nil
+}
+
+// runPerson makes the ID-JAG checks: a client without its secret is refused, and each client gets a token for ada
+// and runs a command as ada through the MCP service.
+func runPerson(ctx context.Context, o options, report func(string, error, string)) {
+	status, challenge, _, err := exchangeIDJAG(o, o.basicClient, o.basicSecret+"x", false)
+	if err == nil && (status != http.StatusUnauthorized || challenge != `Basic realm="shellsetu"`) {
+		err = fmt.Errorf("%d %q", status, challenge)
+	}
+	report("idjag: a client with the wrong secret: 401 invalid_client with a Basic challenge", err, "")
+	status, _, _, err = exchangeIDJAG(o, o.keyClient, "", false)
+	if err == nil && status == http.StatusOK {
+		err = errors.New("a token without client authentication")
+	}
+	report("idjag: an ID-JAG without client authentication is refused", err, "")
+	for _, client := range []struct {
+		id, secret string
+		assertion  bool
+	}{{o.basicClient, o.basicSecret, false}, {o.keyClient, "", true}} {
+		name := "idjag: ada via " + client.id
+		status, _, token, err := exchangeIDJAG(o, client.id, client.secret, client.assertion)
+		if err == nil && status != http.StatusOK {
+			err = fmt.Errorf("the relay answered %d", status)
+		}
+		if err != nil {
+			report(name+": an access token", err, "")
+			continue
+		}
+		report(name+": runs a command on the person's server", personRuns(ctx, o, token), "")
+	}
+}
+
+// personRuns opens an MCP session with token and runs a command on the person's server.
+func personRuns(ctx context.Context, o options, token string) error {
+	session, err := connect(ctx, o.resource, token)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	ran, err := call(ctx, session, toolRun, map[string]any{argServer: o.person, argCommand: "echo person-was-here"})
+	if err == nil && !strings.Contains(ran, "person-was-here") {
+		err = fmt.Errorf("answered %s", ran)
+	}
+	return err
+}
+
+// exchangeIDJAG gets an ID-JAG for ada to client and exchanges it at the relay: with Basic and secret when one is
+// given, with a client assertion when withAssertion is set, else with no client authentication. It answers the
+// status, the challenge and the access token.
+func exchangeIDJAG(o options, client, secret string, withAssertion bool) (int, string, string, error) {
+	grant, err := minted(o.mint + "?idjag=" + url.QueryEscape(client) + "&resource=" + url.QueryEscape(o.resource))
+	if err != nil {
+		return 0, "", "", err
+	}
+	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {grant}, "resource": {o.resource}}
+	if withAssertion {
+		assertion, err := minted(o.mint + "?assertion=1")
+		if err != nil {
+			return 0, "", "", err
+		}
+		form.Set("client_id", client)
+		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+		form.Set("client_assertion", assertion)
+	}
+	req, _ := http.NewRequest(http.MethodPost, strings.TrimSuffix(o.relay, "/")+"/api/v1/oauth/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if secret != "" {
+		req.SetBasicAuth(url.QueryEscape(client), url.QueryEscape(secret))
+	}
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, "", "", err
+	}
+	defer response.Body.Close()
+	var answer struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&answer)
+	return response.StatusCode, response.Header.Get("WWW-Authenticate"), answer.AccessToken, nil
+}
+
+// minted is what the stand-in minter answers at address.
+func minted(address string) (string, error) {
+	response, err := http.Get(address)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 16<<10))
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the minter answered %d: %s", response.StatusCode, body)
+	}
+	return string(body), nil
 }

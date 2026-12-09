@@ -15,7 +15,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.26
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.3
-	github.com/cB-Sigma/oauth-wag/go v0.2.0
+	github.com/cB-Sigma/oauth-wag/go v0.3.1
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/go-jose/go-jose/v4 v4.1.9

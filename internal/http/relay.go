@@ -467,7 +467,7 @@ func (r *Relay) personalFields(granted grant, live *liveSession) []any {
 // personFields name a signed-in person in a log line: who, and where they connected from as LOG_CLIENT_ADDRESS
 // allows (the whole address, its network, or no client field at all).
 func (r *Relay) personFields(who accessapi.Person) []any {
-	fields := []any{"user", who.Email}
+	fields := append([]any{"user", who.Email}, viaClientFields(who)...)
 	if client := r.clientLog.Apply(who.ClientAddress); client != "" {
 		fields = append(fields, "client", client)
 	}

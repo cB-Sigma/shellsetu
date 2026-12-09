@@ -103,6 +103,30 @@ Agents or Claude Tag ([AI agents with WAG](../terminal-and-agents/wag.md)).
 What it does not cover: a certificate, once signed for an agent, works off the relay on every server that trusts the
 CA, as a person's does; give agents a CA of their own and keep their accounts' rights on the servers narrow.
 
+## Agents acting for a person (ID-JAG)
+
+With `IDJAG_CONFIG` a client acts for a person of yours with an identity assertion from your identity provider
+([Agents acting for a person (ID-JAG)](../GUIDE.md#agents-acting-for-a-person-id-jag)).
+
+- **Who is trusted for what.** Your identity provider (a registration) is trusted to say which of its users the
+  assertion is for, and for which client; your links, never the assertion, say which person of yours that user is.
+  A client is trusted for nothing until it authenticates: with a key (`private_key_jwt`, preferred: single-use
+  assertions for the relay alone) or a secret over HTTP Basic, compared against its Argon2id hash in constant time.
+  A client without authentication, a secret in the form, or a CIMD client that does not authenticate is refused.
+- **The same bounds as the person.** The token's subject is the person, so the access service, `AGENT_TARGETS` and the
+  person's agent limits apply; the relay checks the client and the link again on every use. It is never an agent of
+  the relay's: never the agents' certificate path, never their mappings.
+- **What needs the person themselves is refused**: personal connections, the AI suggestions, a mesh that checks the
+  person's device; the keychain and the command-line sign-in never take the relay's tokens.
+- **What is never forwarded.** As for WAG: the assertion stays at the relay, and your CA sees only a one-minute login
+  token of the relay's (`token_use` `person_via_client_login`, an audience of its own, `act` naming the client), which
+  only the role or provisioner for people via clients accepts. Certificates name the client in their key ID.
+- **Separate from WAG.** The grant's `typ` alone decides which path takes it, without fallback; a problem in
+  `IDJAG_CONFIG` turns ID-JAG off and leaves WAG as it was.
+
+What it does not cover: a client you register can act for every person a link names, within those people's own
+rights; register clients you trust, and remove a client or a link to stop it at once.
+
 ## What is not the relay's job
 
 - **What a person may do on a server.** That is the server account and its sudo rules. A certificate's principals

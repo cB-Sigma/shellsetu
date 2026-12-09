@@ -1686,7 +1686,8 @@ role does not allow, and a CA of the agents' own.
 Agents on a platform reach SSH through a remote MCP server: `shellsetu mcp serve --http`, from the same `shellsetu`
 binary as the command-line client. It is a service of its own, never part of the relay, which stays a carrier of
 encrypted SSH. It offers the same four tools as `shellsetu mcp`, with the same limits, over MCP's streamable HTTP, to
-the relay's own agents only:
+the relay's own agents only (and, with ID-JAG, to people via a client: [ID-JAG and the remote MCP
+service](#id-jag-and-the-remote-mcp-service)):
 
 ```sh
 shellsetu mcp serve --http 0.0.0.0:443 --relay https://ssh.example.com \
@@ -1977,6 +1978,7 @@ Every refusal names its reason in the relay's or the service's log; the agent se
 | `invalid_scope` | 400 | a scope the policy does not allow |
 | `temporarily_unavailable` | 503, or 429 | an issuer's keys or the replay store cannot be reached, the signing key is not ready; 429 with `Retry-After`: over `WAG_TOKEN_REQUESTS_PER_MINUTE` |
 | `server_error` | 500 | a fault of the relay's; read the log |
+| `invalid_client`, `access_denied` | 401, 400 | ID-JAG only: see [Troubleshooting ID-JAG](#troubleshooting-id-jag) |
 
 | `reason` | Cause and what to do |
 | --- | --- |
@@ -2024,12 +2026,245 @@ Every refusal names its reason in the relay's or the service's log; the agent se
 | Status | Cause |
 | --- | --- |
 | 400 | a token in the address (`error="invalid_request"`), a JSON-RPC batch, or a request MCP does not allow |
-| 401 | no token (with `resource_metadata`), or one the service does not take (`error="invalid_token"`): another resource, issuer or key, expired, not an agent's |
+| 401 | no token (with `resource_metadata`), or one the service does not take (`error="invalid_token"`): another resource, issuer or key, expired, neither an agent's nor a person's via a client |
 | 403 | another agent's token in a session |
 | 404 | an MCP session that ended (idle or session timeout): the client starts a new one |
 | 421 | a `Host` that is not the resource's: a proxy in front must pass it on |
 | 429 | over `--max-sessions` or `--max-sessions-per-agent`, with `Retry-After` |
 | 503 | the relay's keys cannot be read and the token's key is not held, with `Retry-After` |
+
+### Agents acting for a person (ID-JAG)
+
+An Identity Assertion JWT Authorization Grant (ID-JAG, an OAuth working group draft; the profile Enterprise-Managed
+Authorization for MCP builds on) lets an AI client act **for a person of yours**, with that person's servers and
+nobody else's: your identity provider signs, for a client it knows, a short assertion that names the person, and the
+client exchanges it at the relay's token endpoint for an access token for that person via that client.
+
+#### WAG or ID-JAG
+
+| | WAG | ID-JAG |
+| --- | --- | --- |
+| Who acts | the platform's agent, an identity of its own (`wag:<name>`) | a person of yours, through a client (`user=ada via_client=…`) |
+| Who signs the grant | the agent's platform (`WAG_CONFIG`) | your identity provider (`IDJAG_CONFIG`) |
+| Client authentication | none: the grant is the platform's word | always: `private_key_jwt` or `client_secret_basic` |
+| What it reaches | the agent's mapping, within `AGENT_TARGETS` | the person's own servers (the access service is asked about the person), within `AGENT_TARGETS` |
+| Limits | the agent's own | the person's agent limits (`AGENT_*`) |
+| Certificate | the agent's one principal, on the agents' path | the person policy's principals, on a path of its own, never the agents' |
+
+Both use the same token endpoint, keys, resources and limits; the grant's `typ` alone decides which path takes it,
+never a fallback: `oauth-wag+jwt` is a WAG, `oauth-id-jag+jwt` an ID-JAG, anything else `invalid_grant`. With
+ID-JAG on, the relay's metadata advertises both profiles and the client authentication methods.
+
+#### Turn ID-JAG on at the relay
+
+ID-JAG needs WAG on (it shares its token endpoint, signing key and `WAG_RELAY_RESOURCES`), and so sign-in. Its
+settings are one file, `IDJAG_CONFIG`, a regular file its owner (and group) only may read, since it holds the
+clients' secret hashes:
+
+```json
+{
+  "verifier": { "issuer": "https://ssh.example.com", "resources": ["https://mcp.example.com/mcp"] },
+  "registrations": [
+    { "id": "corp", "issuer": "https://login.example.com", "jwks_uri": "https://login.example.com/keys", "policy": {} }
+  ],
+  "clients": [
+    { "client_id": "claude-desktop", "auth": "private_key_jwt", "jwks_uri": "https://client.example.com/jwks.json" },
+    { "client_id": "ops-bot", "auth": "client_secret_basic", "secret_hash": "$argon2id$v=19$m=19456,t=2,p=1$..." }
+  ],
+  "links": [
+    { "registration": "corp", "sub": "00u1ada", "user": "ada@example.com" }
+  ]
+}
+```
+
+- **`verifier`**: oauth-wag's ID-JAG verifier. Its `issuer` is the relay's (`https://PUBLIC_HOST`) and its
+  `resources` are the resources access tokens may be for, each in `WAG_RELAY_RESOURCES`. `allow_loopback` is for a
+  development relay on loopback only.
+- **`registrations`**: your identity providers, in oauth-wag's shape: issuer, keys, tenant (`multi_tenant` with the
+  tenants allowed), `trust_email`, policy.
+- **`clients`**: the clients that may present an ID-JAG, each by a `client_id` that is not a URL. Prefer
+  `private_key_jwt` (`jwks` or an https `jwks_uri`): no shared secret, and each assertion is single use, for the
+  relay's issuer identifier as its only audience, and lives a minute or so. `client_secret_basic` takes the secret in
+  `Authorization: Basic` only (never in the form: `client_secret_post` is refused); the file holds its Argon2id hash,
+  which `shellsetu hash-secret` makes from standard input (it refuses a secret under 32 characters):
+  `openssl rand -base64 48 | tee client-secret.txt | shellsetu hash-secret`.
+- **`cimd`** (optional): oauth-wag's Client ID Metadata Document settings, to take clients identified by an https URL
+  whose metadata names their keys. Only `private_key_jwt` (`auth_methods` exactly `["private_key_jwt"]`): a client
+  that authenticates as `none` is never taken.
+- **`links`**: which of the provider's users is which person of yours: by `sub` (and `tenant`, for a multi-tenant
+  registration), or by email only with `by_email` and `email`, for a registration with `trust_email`, and a verified
+  email in the assertion. `user` is the person's sign-in name at the relay, never `wag:…`. A user with no link is
+  refused (`user_unknown`).
+
+Set `IDJAG_CONFIG=/etc/shellsetu/idjag.json`. Anything that cannot be used leaves ID-JAG off with a startup warning
+ending `ID-JAG is off until it is fixed (WAG is not affected)`; WAG works on, and nothing ever widens.
+
+The token request is the JWT bearer grant with the ID-JAG as `assertion`, the resource, and the client's
+authentication:
+
+```sh
+curl -u "ops-bot:$(cat client-secret.txt)" https://ssh.example.com/api/v1/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer -d assertion="$ID_JAG" \
+  -d resource=https://mcp.example.com/mcp
+```
+
+The access token is the relay's (`typ` `at+jwt`), for that one resource, with `sub` the linked person, `act`
+`{"sub": "<client_id>"}` and an `idjag` claim naming the grant's registration, issuer, tenant, subject and client. It
+lives `WAG_TOKEN_LIFETIME` at most, and no longer than the grant had left; there is no refresh token. A failed client
+authentication is 401 `invalid_client`, with `WWW-Authenticate: Basic realm="shellsetu"` when Basic was tried.
+
+#### What a person via a client may do
+
+The relay takes the access token on the agent API as **the person, via the client**, and checks the client and the
+person's link in `IDJAG_CONFIG` again on every use (remove either and the token stops working at once):
+
+- the person's own servers: the access service, where there is one, is asked about the person, as an agent's
+  session (`AGENT_TARGETS` and `AGENT_REQUIRE_ACCESS_POLICY` apply), and the agent limits are the person's;
+- logs, events and tickets name both: `user=ada@example.com via_client=ops-bot`, the events' `viaClient`;
+- refused (403 `via_client_not_allowed`): personal connections, the AI suggestions, and anything where the mesh must
+  check the person's device, which a client is not. The keychain and the command-line sign-in never take the relay's
+  access tokens at all.
+
+#### Certificates for people via clients
+
+A person via a client's certificate is signed by the person policy on a path of its own, never the agents' and never
+with the person's own token (the relay does not have it). Its key ID names the client too (`ada@example.com
+client=ops-bot`), so that sshd's log shows both:
+
+- **The relay's own CA**: the person policy itself (`LOCAL_CA_PRINCIPALS`, the user principal), with the link as the
+  person's verified name; a policy with `LOCAL_CA_REQUIRED_CLAIM` refuses, since the relay has no sign-in token to
+  read the claim from.
+- **Vault or OpenBao**: the relay logs in with a token of its own (signed by `RELAY_SIGNING_KEY`, valid for a minute,
+  for `IDJAG_ISSUER_AUDIENCE`, with `sub` the person, `act` `{"sub": "<client_id>"}`, `token_use`
+  `person_via_client_login` and `principals` the person policy's `VAULT_SSH_PRINCIPALS`, comma-separated) on a JWT
+  mount and role for people via clients (`IDJAG_VAULT_JWT_MOUNT`, `IDJAG_VAULT_JWT_ROLE`), and signs on an SSH role of
+  their own (`IDJAG_VAULT_SSH_SIGN_PATH`): none of them the people's or the agents'. The recipe below.
+- **step-ca**: the same login token (with `STEP_CA_PRINCIPALS`) on an OIDC provisioner of its own. The recipe below.
+
+Without `VAULT_SSH_PRINCIPALS` (or `STEP_CA_PRINCIPALS`) there is nothing to name, and people via clients get no
+certificate (a startup warning). `IDJAG_ISSUER_AUDIENCE` is an audience of its own: never `WAG_ISSUER_AUDIENCE`, a
+resource, the relay's address, or the sign-in's client or audience. Both recipes are tested as written against the
+real Vault, OpenBao and step-ca (`make test-wag-issuers`), each binding alone removed included.
+
+#### The role for people via clients in Vault or OpenBao
+
+```sh
+vault auth enable -path=jwt-clients jwt
+vault write auth/jwt-clients/config bound_issuer="https://ssh.example.com" \
+  jwks_url="https://ssh.example.com/.well-known/jwks.json"
+vault secrets enable -path=ssh-clients ssh
+vault write ssh-clients/config/ca generate_signing_key=true
+vault policy write ssh-clients - <<'EOF'
+path "ssh-clients/sign/people" { capabilities = ["update"] }
+EOF
+vault write auth/jwt-clients/role/people - <<'EOF'
+{
+  "role_type": "jwt",
+  "user_claim": "sub",
+  "bound_audiences": ["shellsetu-people-via-clients"],
+  "bound_claims_type": "glob",
+  "bound_claims": { "token_use": "person_via_client_login", "/act/sub": "*" },
+  "claim_mappings": { "/act/sub": "client" },
+  "token_policies": ["ssh-clients"],
+  "token_ttl": "60s",
+  "token_max_ttl": "60s"
+}
+EOF
+vault write ssh-clients/roles/people - <<'EOF'
+{
+  "key_type": "ca",
+  "allow_user_certificates": true,
+  "allowed_users": "ops,deploy",
+  "allow_user_key_ids": true,
+  "default_extensions": { "permit-pty": "" },
+  "ttl": "10m",
+  "max_ttl": "10m"
+}
+EOF
+vault read -field=public_key ssh-clients/config/ca    # for the servers' TrustedUserCAKeys
+```
+
+and sets `IDJAG_ISSUER_AUDIENCE=shellsetu-people-via-clients`, `IDJAG_VAULT_JWT_MOUNT=jwt-clients`,
+`IDJAG_VAULT_JWT_ROLE=people` and `IDJAG_VAULT_SSH_SIGN_PATH=ssh-clients/sign/people`. OpenBao takes the same
+commands with `bao`. The role takes only the relay's tokens for people via clients (`token_use`, `act` and the
+audience: the agents' login tokens and the access tokens have neither), and its SSH role signs only the person
+policy's principals: list `VAULT_SSH_PRINCIPALS`'s in `allowed_users` (`ops,deploy` here). The login token names them
+too (`principals`), for the log; OpenBao does not render a list from a claim, so the role lists them itself.
+
+#### The provisioner for people via clients in step-ca
+
+```sh
+cat > clients-ssh.tpl <<'EOF'
+{{- if or (ne .Token.token_use "person_via_client_login") (not .Token.act) }}
+  {{- fail "only the relay's login tokens for people via clients" }}
+{{- end }}
+{{- if not .Token.act.sub }}{{ fail "no client acts" }}{{ end }}
+{ "type": {{ toJson .Type }}, "keyId": {{ toJson (print .Token.sub " client=" .Token.act.sub) }},
+  "principals": {{ toJson (splitList "," .Token.principals) }}, "extensions": { "permit-pty": "" } }
+EOF
+step ca provisioner add people-via-clients --type OIDC --client-id shellsetu-people-via-clients --client-secret unused \
+  --configuration-endpoint "https://ssh.example.com/.well-known/openid-configuration" \
+  --ssh-template clients-ssh.tpl --ssh-user-default-dur 10m --ssh-user-max-dur 10m
+```
+
+then restarts step-ca and sets `IDJAG_ISSUER_AUDIENCE=shellsetu-people-via-clients`.
+
+#### ID-JAG and the remote MCP service
+
+The remote MCP service ([The remote MCP service](#the-remote-mcp-service)) takes a person via a client's access token
+too (a `sub` that is not `wag:…`, with `act`): its sessions are the person's through that client
+(`--max-sessions-per-agent` counts each person and client), and its log lines name `user` and `via_client`. The
+resource must be in the verifier's `resources` and in `WAG_RELAY_RESOURCES`.
+
+Enterprise-Managed Authorization for MCP shows the token request without client authentication; the relay requires
+it all the same (`client_auth_required`), so that a leaked ID-JAG is of no use to anyone but its client.
+
+#### Troubleshooting ID-JAG
+
+**At startup.** A warning ending `ID-JAG is off until it is fixed (WAG is not affected)` names what to fix: WAG off,
+`IDJAG_CONFIG` (its mode, shape, verifier, a registration, client or link), `IDJAG_ISSUER_AUDIENCE` or
+`IDJAG_VAULT_*`.
+
+| Log line | What to do |
+| --- | --- |
+| `ID-JAG is on: clients may exchange an identity assertion for an access token for its person` | nothing: check the registrations, resources, clients and links it counts |
+| `ID-JAG is off: it cannot be built (WAG is not affected)` | read its `cause` |
+| `ID-JAG accepted` | nothing: a token was issued for the person and client it names |
+| `ID-JAG refused` | its `reason`, in the table below |
+| `certificates of people acting through a client are signed on a path of their own` | nothing |
+| `certificates of people acting through a client are off: the person policy names no principals` | set the `setting` it names, or leave people via clients without certificates |
+
+**The token endpoint** answers as for WAG, and besides: `invalid_client` (401) for a client that is not
+authenticated, and `access_denied` (400) for a grant the registration's policy does not allow. The reasons of the
+WAG table apply too (`typ_invalid` is then a `typ` other than `oauth-id-jag+jwt`; `agent_not_allowed` a person the
+policy does not name). Those of ID-JAG:
+
+| `reason` | Cause and what to do |
+| --- | --- |
+| `idjag_off` | an ID-JAG while `IDJAG_CONFIG` is not in use: see the startup warning |
+| `client_auth_required` | no client authentication: send Basic or a client assertion |
+| `client_auth_method` | a secret in the form (`client_secret_post`), two methods at once, an `Authorization` that is not Basic, or Basic for a `private_key_jwt` client |
+| `client_unknown` | a client `IDJAG_CONFIG` does not list (for a URL: no `cimd` settings) |
+| `client_secret_invalid` | the wrong secret |
+| `client_mismatch` | the authenticated client is not the grant's `client_id` |
+| `client_not_allowed` | the registration's policy does not allow this client |
+| `actor_token_unsupported`, `dpop_unsupported` | an `actor_token` or a DPoP proof, which the relay does not take |
+| `resource_mismatch` | the resource asked for is not the grant's |
+| `resource_not_relays` | a resource the verifier does not list, or none at all with several in the grant |
+| `user_unknown` | no link makes the grant's user a person of yours: add a link |
+| `client_id_invalid`, `client_host_not_allowed`, `client_id_confusable` | a CIMD client ID that is not a usable https URL, on a host the `cimd` settings do not allow, or one that reads as another |
+| `client_metadata_unavailable`, `client_metadata_invalid`, `client_id_mismatch` | a CIMD client's metadata cannot be fetched, is not valid, or names another client |
+| `client_auth_method_unsupported`, `client_grant_types_unsupported`, `client_auth_unexpected` | a CIMD client whose metadata does not allow `private_key_jwt` or the JWT bearer grant, or that sent what it did not declare |
+| `client_assertion_invalid` | the client assertion does not verify: its key, `iss` and `sub` (the client), `aud` (the relay's issuer identifier, alone), times |
+| `client_assertion_replay` | the client assertion was used before: make a fresh one each time |
+
+**The relay's agent API** answers a person via a client as an agent (the table above), and besides:
+
+| Status and `code` | Cause |
+| --- | --- |
+| 401 `sign_in_required` | the access token is not good: expired, or its client or link is no longer in `IDJAG_CONFIG` |
+| 403 `via_client_not_allowed` | a personal connection, the AI suggestions, or a mesh that checks the person's device |
+| 403 `client_certificates_off` | no certificate path for people via clients (see above) |
 
 ## Run locally
 
@@ -2636,6 +2871,11 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests one client network (an IPv6 /64, an IPv4 address) may make in a sliding minute, `10` to `6000`; over it the token endpoint answers 429. Raise it for a platform that runs many agents behind few addresses |
 | `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |
 | `RELAY_REPLICAS` | `1` | how many relays run behind one address. Above 1, WAG stays off without `WAG_REPLAY_REDIS_URL` |
+| `IDJAG_CONFIG` | unset | path to a JSON file `{"verifier": ..., "registrations": [...], "clients": [...], "links": [...]}` (and optionally `"cimd"`): ID-JAG, for clients acting for a person of yours ([Agents acting for a person (ID-JAG)](#agents-acting-for-a-person-id-jag)). A regular file only its owner and group may read. Needs WAG on, and each verifier resource in `WAG_RELAY_RESOURCES`; anything wrong leaves ID-JAG off, never WAG |
+| `IDJAG_ISSUER_AUDIENCE` | unset | the audience of the login tokens the relay makes for people via clients' certificates: the Vault or OpenBao role's `bound_audiences`, or step-ca's provisioner's client ID. An audience of its own: never `WAG_ISSUER_AUDIENCE`, a resource, the relay's address, or the sign-in's client ID or audience. Required with ID-JAG and `CERT_ISSUER` `vault`, `openbao` or `step-ca` |
+| `IDJAG_VAULT_JWT_MOUNT` | unset | Vault's or OpenBao's JWT auth mount for people via clients, which trusts the relay's keys: neither `VAULT_JWT_MOUNT` nor `WAG_VAULT_JWT_MOUNT`. Required with ID-JAG and `CERT_ISSUER` `vault` or `openbao` |
+| `IDJAG_VAULT_JWT_ROLE` | unset | the role on that mount. Required with it |
+| `IDJAG_VAULT_SSH_SIGN_PATH` | unset | the SSH secrets engine's sign path for people via clients, e.g. `ssh-clients/sign/people`: neither `VAULT_SSH_SIGN_PATH` nor `WAG_VAULT_SSH_SIGN_PATH`. Required with `IDJAG_VAULT_JWT_MOUNT` |
 | `VAULT_ADDR` | unset | **switches certificates on** (needs sign-in): Vault's address, e.g. `https://vault.example`. The relay calls it to sign (and must reach it and trust its TLS certificate); the browser calls it for the keychain and while the relay cannot reach it, so Vault must also allow this page's origin (CORS). A `VAULT_ADDR` that is in the environment for another reason (a platform that sets it for every workload) switches this on too, and then needs the `OIDC_*` settings and the two `VAULT_*` ones below, or the relay refuses everything |
 | `VAULT_JWT_MOUNT` | `jwt` | mount path of Vault's JWT auth method |
 | `VAULT_JWT_ROLE` | unset | the JWT role to log in with. Required with `VAULT_ADDR` |

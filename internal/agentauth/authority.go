@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/cB-Sigma/oauth-wag/go/metadata"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -75,6 +76,8 @@ type Authority struct {
 	service        *serviceSigner
 	logger         *slog.Logger
 	now            func() time.Time
+	// persons is the ID-JAG part (IDJAG_CONFIG); nil when off.
+	persons *persons
 }
 
 // Options are what New needs besides the configuration.
@@ -85,6 +88,8 @@ type Options struct {
 	Now func() time.Time
 	// KeyBackend overrides the key service of a key that is not a file (tests).
 	KeyBackend kms.Backend
+	// IDJAG, when set, turns on agents acting for a person (config.IDJAG, checked already).
+	IDJAG *config.IDJAG
 }
 
 // New builds the authority from cfg (config.WAG, checked already). It contacts nothing: issuers' key sets are read
@@ -110,8 +115,18 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 	if err := a.useKey(cfg.SigningKey, opt); err != nil {
 		return nil, err
 	}
+	if opt.IDJAG != nil {
+		// ID-JAG that cannot be built is off; WAG is not affected.
+		if a.persons, err = newPersons(opt.IDJAG, cfg.Issuer, cfg.TokenEndpoint, cache, opt.Now); err != nil {
+			a.persons = nil
+			opt.Logger.Warn("ID-JAG is off: it cannot be built (WAG is not affected)", "cause", err.Error())
+		}
+	}
 	return a, nil
 }
+
+// IDJAGOn reports whether the authority takes ID-JAGs (IDJAG_CONFIG).
+func (a *Authority) IDJAGOn() bool { return a != nil && a.persons != nil }
 
 // replayCache is where grant identifiers are remembered: Redis when set, this relay's memory otherwise.
 func replayCache(cfg *config.WAG) (wag.ReplayCache, error) {
@@ -296,15 +311,20 @@ func (a *Authority) JWKS() (map[string]any, bool) {
 
 // Metadata is the RFC 8414 authorization server metadata.
 func (a *Authority) Metadata() map[string]any {
-	return map[string]any{
-		"issuer":                                 a.issuer,
-		"token_endpoint":                         a.issuer + config.WAGTokenPath,
-		"jwks_uri":                               a.issuer + JWKSPath,
-		"grant_types_supported":                  []string{GrantTypeJWTBearer},
-		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
-		"token_endpoint_auth_methods_supported":  []string{"none"},
-		"response_types_supported":               []string{},
+	base := map[string]any{"jwks_uri": a.issuer + JWKSPath, "response_types_supported": []string{}}
+	options := metadata.ASOptions{Base: base, Profiles: []string{metadata.ProfileWAG}}
+	if a.persons != nil {
+		options.Profiles = append(options.Profiles, metadata.ProfileIDJAG)
+		options.CIMD = a.persons.resolver != nil
+		base["token_endpoint_auth_methods_supported"] = []string{config.ClientAuthSecretBasic, config.ClientAuthPrivateKeyJWT}
+		base["token_endpoint_auth_signing_alg_values_supported"] = clientAssertionAlgorithms
 	}
+	doc, err := metadata.AuthorizationServer(a.issuer, a.issuer+config.WAGTokenPath, options)
+	if err != nil {
+		// The issuer was checked when the settings were read; this cannot happen, but say nothing wrong if it does.
+		return map[string]any{"issuer": a.issuer}
+	}
+	return doc
 }
 
 // OpenIDConfiguration is the relay's discovery document as the issuer of the login tokens it makes for certificate

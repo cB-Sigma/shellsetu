@@ -448,3 +448,44 @@ func TestTheSettingsThatCannotBeServed(t *testing.T) {
 		t.Errorf("the default authorization server: %q", got)
 	}
 }
+
+// personVia is the claims of a person-via-client token for user and client.
+func personVia(user, client string) map[string]any {
+	return map[string]any{"sub": user, "agent": nil, "wag": nil, "act": map[string]string{"sub": client}, "client_id": client,
+		"idjag": map[string]string{"registration": "corp", "client_id": client}}
+}
+
+func TestAPersonViaAClientHasSessionsOfTheirOwnPerClient(t *testing.T) {
+	w := newWorld(t, func(s *Settings) { s.MaxSessionsPerAgent, s.MaxSessions = 1, 4 })
+	ada := w.relay.token(t, w.resource, "x", personVia("ada", "app-1"), nil)
+	if _, err := w.connect(t, ada); err != nil {
+		t.Fatalf("ada via app-1: %v", err)
+	}
+	if _, err := w.connect(t, ada); err == nil {
+		t.Error("a second session for ada via app-1")
+	}
+	if _, err := w.connect(t, w.relay.token(t, w.resource, "x", personVia("ada", "app-2"), nil)); err != nil {
+		t.Errorf("ada via another client: %v", err)
+	}
+	if !strings.Contains(w.logged(), `msg="mcp session refused" user=ada via_client=app-1 reason=max_sessions_per_agent`) {
+		t.Errorf("log: %s", w.logged())
+	}
+	bad := map[string]map[string]any{
+		"an agent's subject":  {"sub": "wag:deploy"},
+		"another actor":       {"act": map[string]string{"sub": "app-2"}},
+		"no client":           {"client_id": nil},
+		"an agent too":        {"agent": "deploy"},
+		"no registration":     {"idjag": map[string]string{"client_id": "app-1"}},
+		"the grant's client":  {"idjag": map[string]string{"registration": "corp", "client_id": "app-2"}},
+		"an agent's with act": {"sub": "wag:deploy", "agent": "deploy", "wag": map[string]string{"registration": "agents"}},
+	}
+	for name, change := range bad {
+		claims := personVia("ada", "app-1")
+		for key, value := range change {
+			claims[key] = value
+		}
+		if response := w.post(t, "/mcp", w.relay.token(t, w.resource, "x", claims, nil), nil); response.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: %d", name, response.StatusCode)
+		}
+	}
+}

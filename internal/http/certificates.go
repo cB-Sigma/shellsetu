@@ -121,12 +121,11 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	kind, ok := kindOf(w, asked.kind, claims)
-	// An agent's certificate only on the issuer's agent path, never the person's (agents.go).
-	if !ok || (kind.agent() && !r.agentCertificateAllowed(w, who)) {
+	if !ok {
 		return
 	}
-	if kind.agent() {
-		service = r.access.AgentCertificates
+	if service, ok = r.certificateService(w, who, kind); !ok {
+		return
 	}
 	// With the mesh check on, only for a person signed in on a device of theirs that the mesh knows.
 	if !r.meshKnowsDevice(w, req, who) {
@@ -151,13 +150,14 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 	}
 	issued := issuedCertificate{
 		serial: strconv.FormatUint(certificate.Serial, 10), fingerprint: ssh.FingerprintSHA256(certificate.Key),
-		user: who.Email, validBefore: certificateTime(certificate.ValidBefore),
+		user: who.Email, client: who.ViaClient, validBefore: certificateTime(certificate.ValidBefore),
 	}
 	r.access.issued.remember(issued, now)
 	validBefore := issued.validBefore.UTC().Format(time.RFC3339)
 	fields := []any{"user", who.Email, "serial", issued.serial, "valid_before", validBefore, keyClientKind, asked.kind.logged(),
 		keyCredentialKind, kind.credentialKind(), "issuer", service.Name()}
-	r.logger.Info("certificate issued", append(fields, relayAgentFields(request.Agent)...)...)
+	fields = append(append(fields, relayAgentFields(request.Agent)...), viaClientFields(who)...)
+	r.logger.Info("certificate issued", fields...)
 	r.emitIssued(issued, service.Name())
 	respond.JSON(w, http.StatusOK, CertificateBody{
 		Success: true, Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(certificate))),
@@ -302,7 +302,10 @@ func inWindow(times []time.Time, now time.Time) []time.Time {
 // issuedCertificate is a certificate this relay process had signed: for whom, and until when.
 type issuedCertificate struct {
 	serial, fingerprint, user string
-	validBefore               time.Time
+	// client is the client the person acted through (ID-JAG); empty when they signed in themselves. A certificate
+	// signed for a client never vouches for the person's own sessions, nor the other way round.
+	client      string
+	validBefore time.Time
 }
 
 // issuedBook remembers the certificates this relay issued, in memory, while they are valid: what lets a session's
@@ -345,21 +348,28 @@ func (b *issuedBook) purgeLocked(now time.Time) {
 	}
 }
 
-// vouches reports whether this relay issued the certificate the claim names to user, and it is still valid.
-func (b *issuedBook) vouches(claim certificateClaim, user string, now time.Time) bool {
+// vouches reports whether this relay issued the certificate the claim names to who (through the same client, or
+// none), and it is still valid.
+func (b *issuedBook) vouches(claim certificateClaim, who accessapi.Person, now time.Time) bool {
+	user := who.Email
 	if claim.serial == "" || claim.fingerprint == "" || user == "" {
 		return false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	held, ok := b.held[issuedKey(claim.serial, claim.fingerprint)]
-	return ok && held.user == user && now.Before(held.validBefore)
+	return ok && held.user == user && held.client == who.ViaClient && now.Before(held.validBefore)
 }
 
 // certificateRequest is what the issuer is asked: the person's own token, or for an agent of the relay's, no token at
 // all (the agents' issuer logs in with one of the relay's own) and its mapping, checked again. When it cannot, it has
 // answered.
 func (r *Relay) certificateRequest(w http.ResponseWriter, req *http.Request, who accessapi.Person, claims oidc.Claims, asked certificateAsk) (certs.Request, bool) {
+	if who.ViaClient != "" {
+		// The person via the client: their access token, which the path checks again, and the principals asked for.
+		return certs.Request{IDToken: bearerOf(req), PublicKey: asked.key, User: who.Email, Principals: asked.principals,
+			TokenExpires: claims.Expires, Client: who.ViaClient}, true
+	}
 	if who.Agent == "" {
 		return certs.Request{
 			IDToken: bearerOf(req), PublicKey: asked.key, User: who.Email, Principals: asked.principals,

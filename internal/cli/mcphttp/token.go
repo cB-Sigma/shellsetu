@@ -37,6 +37,8 @@ const (
 	extraToken        = "token"
 	extraAgent        = "agent"
 	extraRegistration = "registration"
+	extraUser         = "user"
+	extraClient       = "via_client"
 )
 
 // errToken is every refusal of a token: the reason stays here (the challenge says invalid_token, nothing more).
@@ -202,6 +204,12 @@ type accessClaims struct {
 	Agent     string            `json:"agent"`
 	Scope     string            `json:"scope"`
 	WAG       map[string]string `json:"wag"`
+	// Act, ClientID and IDJAG are a person-via-client token's (ID-JAG): the client acting, and the grant it came from.
+	Act *struct {
+		Subject string `json:"sub"`
+	} `json:"act"`
+	ClientID string            `json:"client_id"`
+	IDJAG    map[string]string `json:"idjag"`
 }
 
 // audience is aud: one string, or a list of them.
@@ -249,18 +257,48 @@ func (v *verifier) verify(ctx context.Context, token string, _ *http.Request) (*
 	if !signedBy(key, parts) || decode(parts[1], &claims) != nil || !v.current(claims) {
 		return nil, errToken
 	}
-	return &auth.TokenInfo{
+	info := &auth.TokenInfo{
 		UserID: claims.Subject, Expiration: time.Unix(claims.Expires, 0), Scopes: strings.Fields(claims.Scope),
 		Extra: map[string]any{extraToken: token, extraAgent: claims.Agent, extraRegistration: claims.WAG[extraRegistration]},
-	}, nil
+	}
+	if claims.Act != nil {
+		// A person via a client: their sessions are theirs through that client only.
+		info.UserID = claims.Subject + " " + extraClient + "=" + claims.ClientID
+		info.Extra[extraUser], info.Extra[extraClient], info.Extra[extraRegistration] = claims.Subject, claims.ClientID, claims.IDJAG[extraRegistration]
+	}
+	return info, nil
 }
 
-// current: the relay's, for this resource only, within its time, and an agent's: sub wag:<agent>, a registration.
+// whoFields name a token's holder in a log line: the agent, or the person and the client they act through.
+func whoFields(info *auth.TokenInfo) []any {
+	if info == nil {
+		return nil
+	}
+	if client, _ := info.Extra[extraClient].(string); client != "" {
+		return []any{extraUser, info.Extra[extraUser], extraClient, client}
+	}
+	return []any{"agent", info.UserID}
+}
+
+// current: the relay's, for this resource only, within its time, and an agent's or a person's via a client.
 func (v *verifier) current(claims accessClaims) bool {
 	now := v.now()
 	return claims.Issuer == v.keys.issuer && len(claims.Audience) == 1 && claims.Audience[0] == v.resource && claims.Expires != 0 &&
 		now.Before(time.Unix(claims.Expires, 0).Add(clockSkew)) && !now.Add(clockSkew).Before(time.Unix(claims.NotBefore, 0)) &&
-		claims.Agent != "" && claims.Subject == agentPrefix+claims.Agent && claims.WAG[extraRegistration] != ""
+		(agentToken(claims) || personToken(claims))
+}
+
+// agentToken: an agent's, sub wag:<agent>, a registration, no actor.
+func agentToken(claims accessClaims) bool {
+	return claims.Act == nil && claims.Agent != "" && claims.Subject == agentPrefix+claims.Agent && claims.WAG[extraRegistration] != ""
+}
+
+// personToken: a person's via a client (ID-JAG): sub a person (never wag:), act the client the token names, a
+// registration; no agent. The relay checks again, at every use, that the client and the person's link still hold.
+func personToken(claims accessClaims) bool {
+	return claims.Act != nil && claims.Agent == "" && claims.Subject != "" && !strings.HasPrefix(claims.Subject, agentPrefix) &&
+		claims.ClientID != "" && claims.Act.Subject == claims.ClientID && claims.IDJAG["client_id"] == claims.ClientID &&
+		claims.IDJAG[extraRegistration] != ""
 }
 
 // signedBy checks a JWS's ES256 signature (r and s, 32 bytes each) against key.

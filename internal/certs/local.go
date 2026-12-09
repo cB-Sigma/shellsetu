@@ -194,7 +194,7 @@ func (l *Local) Sign(ctx context.Context, request Request) (*ssh.Certificate, er
 		Key:             request.PublicKey,
 		Serial:          serial,
 		CertType:        ssh.UserCert,
-		KeyId:           KeyID(request.User, serial),
+		KeyId:           keyIDFor(request, serial),
 		ValidPrincipals: principals,
 		ValidAfter:      uint64(now.Add(-Backdate).Unix()),
 		ValidBefore:     uint64(l.validBefore(now, request.TokenExpires).Unix()),
@@ -350,17 +350,30 @@ func randomSerial(random io.Reader) (uint64, error) {
 	return 0, errors.New("the random source gave only zero serials")
 }
 
+// keyIDFor is the key ID of request's certificate: KeyID, with the client a person acts through when there is one.
+func keyIDFor(request Request, serial uint64) string {
+	if request.Client == "" {
+		return KeyID(request.User, serial)
+	}
+	return KeyID(request.User, serial) + " client=" + cleanedName(request.Client)
+}
+
 // KeyID is a certificate's key ID: who it was signed for and its serial, which sshd logs at every login. Anything in
 // the name that is not printable ASCII, or is a space, becomes "_", and it is bounded.
 func KeyID(user string, serial uint64) string {
+	return fmt.Sprintf("shellsetu user=%s serial=%d", cleanedName(user), serial)
+}
+
+// cleanedName is name with anything that is not printable ASCII, or is a space, as "_", bounded.
+func cleanedName(name string) string {
 	cleaned := []rune(strings.Map(func(r rune) rune {
 		if r > ' ' && r < 0x7f {
 			return r
 		}
 		return '_'
-	}, user))
+	}, name))
 	if len(cleaned) > keyIDLimit {
 		cleaned = cleaned[:keyIDLimit]
 	}
-	return fmt.Sprintf("shellsetu user=%s serial=%d", string(cleaned), serial)
+	return string(cleaned)
 }

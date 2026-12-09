@@ -180,6 +180,9 @@ func (r *Relay) agentAllows(w http.ResponseWriter, who accessapi.Person, targetI
 		r.agentRefusal(w, who, http.StatusTooManyRequests, codeAgentLimit, "too many agent sessions or tickets; try again shortly")
 		return false
 	}
+	if !r.viaClientAllows(w, who, targetID) {
+		return false
+	}
 	// An agent of the relay's: its own mapping too, a listed server only, and no access service to ask about it.
 	if who.Agent != "" && (!r.relayAgentAllows(w, who, targetID) || !r.relayAgentNeedsNoDirectory(w, who)) {
 		return false

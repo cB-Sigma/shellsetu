@@ -77,6 +77,10 @@ type Person struct {
 	// then Email is "wag:<name>", which no person's sign-in name is. Empty for a person, and for an agent app's
 	// token. Never sent to the access service.
 	Agent string `json:"-"`
+	// ViaClient is the client a person acts through (an ID-JAG's, internal/agentauth): then Email is the person the
+	// configuration links, the agent policy applies and the client is named wherever the person is. Empty when the
+	// person signed in themselves. Never sent to the access service.
+	ViaClient string `json:"-"`
 }
 
 // Target is a server a person may open a session to.

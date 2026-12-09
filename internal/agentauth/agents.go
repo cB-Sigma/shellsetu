@@ -105,6 +105,12 @@ type accessClaims struct {
 	NotBefore int64             `json:"nbf"`
 	Agent     string            `json:"agent"`
 	WAG       map[string]string `json:"wag"`
+	// Act, ClientID and IDJAG are a person-via-client token's (persons.go).
+	Act *struct {
+		Subject string `json:"sub"`
+	} `json:"act"`
+	ClientID string            `json:"client_id"`
+	IDJAG    map[string]string `json:"idjag"`
 }
 
 // IsAccessToken reports, without checking anything, whether token says it is one of this relay's access tokens: a
@@ -131,8 +137,8 @@ func (a *Authority) IsAccessToken(token string) bool {
 // Anything else is ErrNotAnAccessToken.
 func (a *Authority) VerifyAccessToken(token string) (Agent, error) {
 	claims, err := a.verifiedClaims(token)
-	if err != nil {
-		return Agent{}, err
+	if err != nil || claims.Act != nil || !slices.Contains(a.resources[claims.WAG[keyRegistration]], claims.Audience) {
+		return Agent{}, ErrNotAnAccessToken
 	}
 	agent, ok := a.agentNamed(claims.Agent)
 	names := grantNames{registration: claims.WAG[keyRegistration], agentID: claims.WAG[keyAgentID], subject: claims.WAG[keySubject],
@@ -167,13 +173,12 @@ func (a *Authority) verifiedClaims(token string) (accessClaims, error) {
 }
 
 // current: the claims are the relay's, within their time now, for a resource that fronts the relay
-// (WAG_RELAY_RESOURCES) and that the token's own registration lists. A token for any other resource, though the
-// relay issued it, is that resource's, not the agent API's.
+// (WAG_RELAY_RESOURCES); the caller checks that the token's own registration lists it. A token for any other resource,
+// though the relay issued it, is that resource's, not the agent API's.
 func (a *Authority) current(claims accessClaims) bool {
 	now := a.now()
 	return claims.Issuer == a.issuer && now.Before(time.Unix(claims.Expires, 0).Add(accessTokenSkew)) &&
-		!now.Add(accessTokenSkew).Before(time.Unix(claims.NotBefore, 0)) && slices.Contains(a.relayResources, claims.Audience) &&
-		slices.Contains(a.resources[claims.WAG[keyRegistration]], claims.Audience)
+		!now.Add(accessTokenSkew).Before(time.Unix(claims.NotBefore, 0)) && slices.Contains(a.relayResources, claims.Audience)
 }
 
 // signedBy checks a JWS's ES256 signature (r and s, 32 bytes each) against key.

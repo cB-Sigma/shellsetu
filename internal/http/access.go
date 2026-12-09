@@ -136,6 +136,9 @@ type Access struct {
 	// AgentCertificatesWAGOnly: AgentCertificates signs only for the relay's own agents (WAG), so an agent of the
 	// agent app (OIDC_AGENT_CLIENT_ID) is refused before it is asked.
 	AgentCertificatesWAGOnly bool
+	// ClientCertificates, when set, signs the certificates of people acting through a client (ID-JAG): the person
+	// policy on a path of its own, never AgentCertificates. Without it such a person gets no certificate.
+	ClientCertificates *certs.Service
 
 	tickets ticketBox
 	// signings bounds how often one person has a certificate signed; issued remembers what was signed for whom.
@@ -403,6 +406,9 @@ func (r *Relay) signedIn(w http.ResponseWriter, req *http.Request) (accessapi.Pe
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		respond.Refusal(w, http.StatusUnauthorized, codeSignInRequired, "sign in to use this service")
 		return accessapi.Person{}, oidc.Claims{}, false
+	}
+	if r.wag != nil && r.wag.ActsForPerson(strings.TrimSpace(token)) {
+		return r.signedInViaClient(w, req, strings.TrimSpace(token))
 	}
 	if r.wag != nil && r.wag.IsAccessToken(strings.TrimSpace(token)) {
 		return r.signedInAgent(w, req, strings.TrimSpace(token))
@@ -673,7 +679,7 @@ func (r *Relay) issueTicket(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// Still the browser's claim, but one this relay can vouch for: it signed that certificate for this person.
-	claim.verified = r.access.issued.vouches(claim, who.Email, time.Now())
+	claim.verified = r.access.issued.vouches(claim, who, time.Now())
 	held, ok := r.ticketTarget(w, req, &who, ticketAsk{targetID: body.Target, port: port, kind: kind})
 	if !ok {
 		return

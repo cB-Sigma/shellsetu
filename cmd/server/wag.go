@@ -14,11 +14,11 @@ import (
 // newWAG builds the authorization server for agents that present a Workload Authorization Grant, or nil when WAG is
 // off (config.WAG says why, in a warning) or cannot be built. It never waits: a key service's public key is read in
 // the background, and issuers' key sets when the first grant arrives.
-func newWAG(ctx context.Context, logger *slog.Logger, cfg *config.WAG) *agentauth.Authority {
+func newWAG(ctx context.Context, logger *slog.Logger, cfg *config.WAG, people *config.IDJAG) *agentauth.Authority {
 	if cfg == nil {
 		return nil
 	}
-	authority, err := agentauth.New(cfg, agentauth.Options{Logger: logger})
+	authority, err := agentauth.New(cfg, agentauth.Options{Logger: logger, IDJAG: people})
 	if err != nil {
 		logger.Warn("WAG access is off: its authorization server cannot be built", "cause", err.Error())
 		return nil
@@ -28,6 +28,11 @@ func newWAG(ctx context.Context, logger *slog.Logger, cfg *config.WAG) *agentaut
 		"issuer", cfg.Issuer, "token_endpoint", cfg.TokenEndpoint, "registrations", strings.Join(cfg.RegistrationNames, ","),
 		"token_lifetime", cfg.TokenLifetime.String(), "token_requests_per_minute", cfg.TokenRequestsPerMinute, "replay", replayStore(cfg), "signing_key_source", cfg.SigningKey.Source,
 		"relay_resources", strings.Join(cfg.RelayResources, ","))
+	if authority.IDJAGOn() {
+		logger.Info("ID-JAG is on: clients may exchange an identity assertion for an access token for its person",
+			"registrations", strings.Join(people.RegistrationNames, ","), "resources", strings.Join(people.Resources, ","),
+			"clients", len(people.Clients), "links", len(people.Links), "cimd", len(people.CIMD) > 0)
+	}
 	return authority
 }
 
