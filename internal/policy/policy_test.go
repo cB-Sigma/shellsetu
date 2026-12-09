@@ -218,7 +218,8 @@ func TestSubjects(t *testing.T) {
 	if got := SubjectHMAC([]byte(testKey), testUser); got != testHMAC {
 		t.Errorf("the HMAC is %s", got)
 	}
-	if SubjectHMAC([]byte(testKey), testUser) != SubjectHMAC([]byte(testKey), testUser) || SubjectHMAC([]byte(testKey+"x"), testUser) == testHMAC {
+	first, again := SubjectHMAC([]byte(testKey), testUser), SubjectHMAC([]byte(testKey), testUser)
+	if first != again || SubjectHMAC([]byte(testKey+"x"), testUser) == testHMAC {
 		t.Error("the HMAC is not stable, or not keyed")
 	}
 	cases := []struct {
