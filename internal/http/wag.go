@@ -55,7 +55,7 @@ func (e *wagEndpoints) register(mux *http.ServeMux) {
 // token exchanges a Workload Authorization Grant for an access token (RFC 7523 JWT bearer, no client
 // authentication).
 func (e *wagEndpoints) token(w http.ResponseWriter, req *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(headerCacheControl, "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	if !e.limit.allow(limitKey(clientAddress(req, e.trusted)), time.Now()) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(signingWindow.Seconds())))
@@ -239,7 +239,7 @@ func limitKey(address string) string {
 
 // metadata is the RFC 8414 authorization server metadata.
 func (e *wagEndpoints) metadata(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set(headerCacheControl, "public, max-age=300")
 	respond.JSON(w, http.StatusOK, e.authority.Metadata())
 }
 
@@ -250,6 +250,6 @@ func (e *wagEndpoints) jwks(w http.ResponseWriter, _ *http.Request) {
 		respond.JSON(w, http.StatusServiceUnavailable, oauthError{agentauth.ErrorTemporarilyUnavailable, "the signing key is not ready"})
 		return
 	}
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set(headerCacheControl, "public, max-age=300")
 	respond.JSON(w, http.StatusOK, keys)
 }
