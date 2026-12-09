@@ -90,22 +90,48 @@ func TestAnAgentsPrincipalIsNoPersons(t *testing.T) {
 	}
 }
 
-func TestTheAgentsCertificatePathIsRead(t *testing.T) {
-	read := func(settings map[string]string, access Access) (*WAGCertificates, []string) {
-		l := &loader{getenv: func(key string) string { return settings[key] }}
-		problems := &problemList{}
-		return l.wagCertificates(access, problems), problems.found
+// readWAGCertificates reads the agents' certificate path from settings for access, with the problems found.
+func readWAGCertificates(settings map[string]string, access Access) (*WAGCertificates, []string) {
+	l := &loader{getenv: func(key string) string { return settings[key] }}
+	problems := &problemList{}
+	return l.wagCertificates(access, problems), problems.found
+}
+
+// peopleOnVault is a Vault access whose people sign in on jwt and sign on ssh/sign/people.
+var peopleOnVault = Access{CertIssuer: IssuerVault, Vault: &Vault{JWTMount: "jwt", SSHSignPath: "ssh/sign/people"}}
+
+// goodAgentsOnVault are usable settings for the agents' own Vault path.
+var goodAgentsOnVault = map[string]string{keyWAGIssuerAudience: "vault-agents", keyWAGVaultMount: "/jwt-agents/", keyWAGVaultRole: "agents",
+	keyWAGVaultSignPath: "ssh-agents/sign/agents/"}
+
+// withSetting is a copy of settings with key set to value.
+func withSetting(settings map[string]string, key, value string) map[string]string {
+	changed := map[string]string{key: value}
+	for k, v := range settings {
+		if k != key {
+			changed[k] = v
+		}
 	}
-	vault := Access{CertIssuer: IssuerVault, Vault: &Vault{JWTMount: "jwt", SSHSignPath: "ssh/sign/people"}}
-	if c, problems := read(nil, vault); c == nil || len(problems) != 4 {
+	return changed
+}
+
+func TestTheAgentsCertificatePathIsRead(t *testing.T) {
+	if c, problems := readWAGCertificates(nil, peopleOnVault); c == nil || len(problems) != 4 {
 		t.Errorf("vault without settings: %+v %v", c, problems)
 	}
-	good := map[string]string{keyWAGIssuerAudience: "vault-agents", keyWAGVaultMount: "/jwt-agents/", keyWAGVaultRole: "agents",
-		keyWAGVaultSignPath: "ssh-agents/sign/agents/"}
-	c, problems := read(good, vault)
+	c, problems := readWAGCertificates(goodAgentsOnVault, peopleOnVault)
 	if len(problems) != 0 || c.IssuerAudience != "vault-agents" || c.VaultMount != "jwt-agents" || c.VaultRole != "agents" || c.VaultSignPath != "ssh-agents/sign/agents" {
 		t.Errorf("vault: %+v %v", c, problems)
 	}
+	if c, problems := readWAGCertificates(map[string]string{keyWAGIssuerAudience: "stepca-agents"}, Access{CertIssuer: IssuerStepCA}); c == nil || len(problems) != 0 {
+		t.Errorf("step-ca: %+v %v", c, problems)
+	}
+	if c, problems := readWAGCertificates(nil, Access{CertIssuer: IssuerLocal}); c != nil || len(problems) != 0 {
+		t.Errorf("the relay's own CA: %+v %v", c, problems)
+	}
+}
+
+func TestTheAgentsCertificatePathIsNeverThePeoples(t *testing.T) {
 	for name, change := range map[string]struct{ key, value, want string }{
 		"the people's mount":     {keyWAGVaultMount, "jwt/", "is VAULT_JWT_MOUNT"},
 		"the people's sign path": {keyWAGVaultSignPath, "/ssh/sign/people", "is VAULT_SSH_SIGN_PATH"},
@@ -114,24 +140,13 @@ func TestTheAgentsCertificatePathIsRead(t *testing.T) {
 		"an empty segment":       {keyWAGVaultMount, "jwt//agents", "is not a path"},
 		"a role that is no name": {keyWAGVaultRole, "agents role", "is not a role name"},
 	} {
-		settings := map[string]string{}
-		for k, v := range good {
-			settings[k] = v
-		}
-		settings[change.key] = change.value
-		if _, problems := read(settings, vault); len(problems) != 1 || !strings.Contains(problems[0], change.want) {
+		if _, problems := readWAGCertificates(withSetting(goodAgentsOnVault, change.key, change.value), peopleOnVault); len(problems) != 1 || !strings.Contains(problems[0], change.want) {
 			t.Errorf("%s: %v", name, problems)
 		}
 	}
 	dotted := Access{CertIssuer: IssuerVault, Vault: &Vault{JWTMount: "jwt", SSHSignPath: "ssh-agents/./sign/agents"}}
-	if _, problems := read(good, dotted); len(problems) != 1 || !strings.Contains(problems[0], "is VAULT_SSH_SIGN_PATH") {
+	if _, problems := readWAGCertificates(goodAgentsOnVault, dotted); len(problems) != 1 || !strings.Contains(problems[0], "is VAULT_SSH_SIGN_PATH") {
 		t.Errorf("the people's path written with a dot: %v", problems)
-	}
-	if c, problems := read(map[string]string{keyWAGIssuerAudience: "stepca-agents"}, Access{CertIssuer: IssuerStepCA}); c == nil || len(problems) != 0 {
-		t.Errorf("step-ca: %+v %v", c, problems)
-	}
-	if c, problems := read(nil, Access{CertIssuer: IssuerLocal}); c != nil || len(problems) != 0 {
-		t.Errorf("the relay's own CA: %+v %v", c, problems)
 	}
 }
 
