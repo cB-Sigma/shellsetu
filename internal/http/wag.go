@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"container/list"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -15,10 +16,6 @@ import (
 	"github.com/cb-sigma/shellsetu/internal/config"
 	"github.com/cb-sigma/shellsetu/pkg/respond"
 )
-
-// wagTokensPerMinute bounds the grants one client address may present in a minute. An agent asks for a token per
-// resource and then reuses it for its lifetime (5 minutes or more), so a busy platform's egress stays far below it.
-const wagTokensPerMinute = 60
 
 // wagFormLimit bounds the token request's body: the largest grant oauth-wag reads, and room for the other fields.
 const wagFormLimit = wag.MaxAssertionBytes + 8<<10
@@ -95,7 +92,7 @@ func tokenForm(w http.ResponseWriter, req *http.Request) (tokenRequest, *oauthEr
 		return tokenRequest{}, refusal
 	}
 	switch {
-	case !form.Has("grant_type"):
+	case form.Get("grant_type") == "":
 		return tokenRequest{}, &oauthError{errorInvalidRequest, "grant_type is missing"}
 	case form.Get("grant_type") != agentauth.GrantTypeJWTBearer:
 		return tokenRequest{}, &oauthError{"unsupported_grant_type", "only " + agentauth.GrantTypeJWTBearer + " is accepted"}
@@ -151,55 +148,78 @@ func writeWAGRefusal(w http.ResponseWriter, err error) {
 	respond.JSON(w, status, oauthError{refusal.Code, refusal.ErrorDescription()})
 }
 
-// tokenLimiter counts token requests per client network in a sliding minute: an IPv6 /64 (what one host or one
-// customer is given) or an IPv4 address. When it remembers maxTokenNetworks, the networks with nothing in the last
-// minute are forgotten, then the one that asked longest ago: a newcomer is never refused for room.
+// tokenLimiter counts token requests per client network (limitKey): an IPv6 /64, what one host or one customer is
+// given, or an IPv4 address. Each network has a sliding-window counter (this minute's count and the last minute's,
+// weighted by how much of it the window still covers), so a network costs the same whatever its limit. The networks
+// are kept in least-recently-used order: when maxTokenNetworks are remembered, a newcomer takes the place of the one
+// that asked longest ago, at constant cost, and is never refused for room.
 type tokenLimiter struct {
-	per    int
-	mu     sync.Mutex
-	recent map[string][]time.Time
+	per     int
+	mu      sync.Mutex
+	order   *list.List
+	entries map[string]*list.Element
+}
+
+// tokenWindow is one network's sliding-window counter.
+type tokenWindow struct {
+	key      string
+	start    time.Time
+	current  int
+	previous int
 }
 
 // maxTokenNetworks bounds the networks the token endpoint's limit remembers.
 const maxTokenNetworks = 16384
 
-// allow reports whether key may have one more token request now, and counts it.
+// allow reports whether key may have one more token request now, and counts it when so.
 func (l *tokenLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.recent == nil {
-		l.recent = map[string][]time.Time{}
-	}
-	kept, known := l.recent[key]
-	kept = inWindow(kept, now)
-	if len(kept) >= l.per {
-		l.recent[key] = kept
+	window := l.windowLocked(key, now)
+	window.roll(now)
+	if window.estimate(now) >= float64(l.per) {
 		return false
 	}
-	if !known && len(l.recent) >= maxTokenNetworks {
-		l.makeRoomLocked(now)
-	}
-	l.recent[key] = append(kept, now)
+	window.current++
 	return true
 }
 
-// makeRoomLocked forgets the networks with nothing in the last minute and, when that is not enough, the one whose
-// last request is the oldest.
-func (l *tokenLimiter) makeRoomLocked(now time.Time) {
-	oldestKey, oldest := "", now
-	for key, times := range l.recent {
-		kept := inWindow(times, now)
-		if len(kept) == 0 {
-			delete(l.recent, key)
-			continue
-		}
-		if last := kept[len(kept)-1]; oldestKey == "" || last.Before(oldest) {
-			oldestKey, oldest = key, last
-		}
+// windowLocked is key's window, now the most recently used; a new one, in place of the least recently used when the
+// limiter is full, for a key it does not know.
+func (l *tokenLimiter) windowLocked(key string, now time.Time) *tokenWindow {
+	if l.entries == nil {
+		l.order, l.entries = list.New(), map[string]*list.Element{}
 	}
-	if len(l.recent) >= maxTokenNetworks {
-		delete(l.recent, oldestKey)
+	if element, ok := l.entries[key]; ok {
+		l.order.MoveToFront(element)
+		return element.Value.(*tokenWindow)
 	}
+	if l.order.Len() >= maxTokenNetworks {
+		oldest := l.order.Back()
+		l.order.Remove(oldest)
+		delete(l.entries, oldest.Value.(*tokenWindow).key)
+	}
+	window := &tokenWindow{key: key, start: now}
+	l.entries[key] = l.order.PushFront(window)
+	return window
+}
+
+// roll moves the window on to the minute that holds now: this minute's count becomes the last one's after a minute,
+// and both are forgotten after two.
+func (w *tokenWindow) roll(now time.Time) {
+	switch elapsed := now.Sub(w.start); {
+	case elapsed >= 2*signingWindow:
+		w.start, w.current, w.previous = now, 0, 0
+	case elapsed >= signingWindow:
+		w.start, w.current, w.previous = w.start.Add(signingWindow), 0, w.current
+	}
+}
+
+// estimate is how many requests the minute before now holds: this minute's, and the share of the last minute's that
+// the sliding window still covers.
+func (w *tokenWindow) estimate(now time.Time) float64 {
+	covered := 1 - float64(now.Sub(w.start))/float64(signingWindow)
+	return float64(w.previous)*max(covered, 0) + float64(w.current)
 }
 
 // limitKey is the network a client address is counted under: its /64 for IPv6, the address itself for IPv4. An

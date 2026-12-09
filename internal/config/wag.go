@@ -38,6 +38,9 @@ type WAG struct {
 	ReplayRedis Secret
 	// TokenLifetime is how long an access token lasts (WAG_TOKEN_LIFETIME, default 5m, 5m to 15m).
 	TokenLifetime time.Duration
+	// TokenRequestsPerMinute bounds the token requests from one client network (an IPv6 /64, an IPv4 address) in a
+	// minute (WAG_TOKEN_REQUESTS_PER_MINUTE, default 120, 10 to 6000).
+	TokenRequestsPerMinute int
 	// SigningKey is the key the relay signs its access tokens with (RELAY_SIGNING_KEY).
 	SigningKey RelaySigningKey
 }
@@ -78,6 +81,7 @@ const (
 	keyWAGConfig        = "WAG_CONFIG"
 	keyWAGReplayRedis   = "WAG_REPLAY_REDIS_URL"
 	keyWAGTokenLifetime = "WAG_TOKEN_LIFETIME"
+	keyWAGTokenRequests = "WAG_TOKEN_REQUESTS_PER_MINUTE"
 	keyRelaySigningKey  = "RELAY_SIGNING_KEY"
 	keyRelayReplicas    = "RELAY_REPLICAS"
 	// wagOff ends the warnings that leave WAG off.
@@ -89,12 +93,15 @@ const (
 	DefaultWAGTokenLifetime = 5 * time.Minute
 	minWAGTokenLifetime     = 5 * time.Minute
 	maxWAGTokenLifetime     = 15 * time.Minute
+	DefaultWAGTokenRequests = 120
+	minWAGTokenRequests     = 10
+	maxWAGTokenRequests     = 6000
 	// wagConfigLimit bounds WAG_CONFIG's file.
 	wagConfigLimit = 256 << 10
 )
 
 // wagKeys are the settings that mean nothing without WAG_ACCESS=on.
-var wagKeys = []string{keyWAGConfig, keyWAGReplayRedis, keyWAGTokenLifetime, keyRelaySigningKey}
+var wagKeys = []string{keyWAGConfig, keyWAGReplayRedis, keyWAGTokenLifetime, keyWAGTokenRequests, keyRelaySigningKey}
 
 // wag reads the WAG_* settings for cfg, whose sign-in and PUBLIC_HOST are read already.
 func (l *loader) wag(cfg Config) *WAG {
@@ -105,11 +112,12 @@ func (l *loader) wag(cfg Config) *WAG {
 	l.wagNeeds(cfg, problems)
 	issuer := "https://" + cfg.PublicHost
 	w := &WAG{
-		Issuer:        issuer,
-		TokenEndpoint: issuer + WAGTokenPath,
-		ReplayRedis:   l.wagReplay(problems),
-		TokenLifetime: l.wagLifetime(problems),
-		SigningKey:    l.relaySigningKey(problems),
+		Issuer:                 issuer,
+		TokenEndpoint:          issuer + WAGTokenPath,
+		ReplayRedis:            l.wagReplay(problems),
+		TokenLifetime:          l.wagLifetime(problems),
+		TokenRequestsPerMinute: l.wagTokenRequests(problems),
+		SigningKey:             l.relaySigningKey(problems),
 	}
 	if cfg.PublicHost != "" {
 		w.Registrations, w.RegistrationNames = l.wagRegistrations(w, problems)
@@ -198,6 +206,20 @@ func (l *loader) wagLifetime(problems *problemList) time.Duration {
 	return lifetime
 }
 
+// wagTokenRequests reads WAG_TOKEN_REQUESTS_PER_MINUTE: an integer from 10 to 6000, 120 when unset.
+func (l *loader) wagTokenRequests(problems *problemList) int {
+	value := l.text(keyWAGTokenRequests)
+	if value == "" {
+		return DefaultWAGTokenRequests
+	}
+	per, err := strconv.Atoi(value)
+	if err != nil || per < minWAGTokenRequests || per > maxWAGTokenRequests {
+		problems.add(keyWAGTokenRequests+"=%q is not an integer from %d to %d", value, minWAGTokenRequests, maxWAGTokenRequests)
+		return 0
+	}
+	return per
+}
+
 // relaySigningKey reads RELAY_SIGNING_KEY: file:/path to a P-256 private key only its owner may read, or a key in a
 // cloud key service (awskms:, gcpkms:, azurekv:), whose public half is read later, never at startup.
 func (l *loader) relaySigningKey(problems *problemList) RelaySigningKey {
@@ -238,6 +260,9 @@ func readSigningKey(path string, problems *problemList) *SigningKey {
 	}
 	return &SigningKey{key: key}
 }
+
+// wagRegistrationsMember is WAG_CONFIG's one member.
+const wagRegistrationsMember = "registrations"
 
 // wagFile is WAG_CONFIG's shape: the trusted issuers, nothing else (the relay sets the issuer and audiences itself).
 type wagFile struct {
@@ -313,8 +338,9 @@ func readRegularFile(path string, limit int64) ([]byte, string) {
 	return contents, ""
 }
 
-// singleMembers reports whether contents starts with a JSON object none of whose members is named twice. Go's
-// decoder would quietly take the last of two.
+// singleMembers reports whether contents starts with a JSON object whose only member is "registrations", spelled
+// exactly so and once. Go's decoder matches member names whatever their case and quietly takes the last of two, so
+// {"registrations": [A], "REGISTRATIONS": [B]} would otherwise mean B.
 func singleMembers(contents []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(contents))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -324,7 +350,7 @@ func singleMembers(contents []byte) bool {
 	for decoder.More() {
 		token, err := decoder.Token()
 		name, ok := token.(string)
-		if err != nil || !ok || seen[name] {
+		if err != nil || !ok || name != wagRegistrationsMember || seen[name] {
 			return false
 		}
 		seen[name] = true

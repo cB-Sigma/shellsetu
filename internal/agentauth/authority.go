@@ -53,6 +53,7 @@ const (
 // Authority exchanges grants for access tokens.
 type Authority struct {
 	issuer    string
+	perMinute int
 	lifetime  time.Duration
 	validator *wag.Validator
 	signer    signer
@@ -88,7 +89,7 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 	if err != nil {
 		return nil, fmt.Errorf("WAG_CONFIG: %w", err)
 	}
-	a := &Authority{issuer: cfg.Issuer, lifetime: cfg.TokenLifetime, validator: validator, logger: opt.Logger, now: opt.Now}
+	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator, logger: opt.Logger, now: opt.Now}
 	if err := a.useKey(cfg.SigningKey, opt); err != nil {
 		return nil, err
 	}
@@ -100,13 +101,22 @@ func replayCache(cfg *config.WAG) (wag.ReplayCache, error) {
 	if !cfg.ReplayRedis.IsSet() {
 		return replay.NewMemory(replayCapacity), nil
 	}
-	options, err := redis.ParseURL(cfg.ReplayRedis.Reveal())
+	options, err := redisOptions(cfg.ReplayRedis.Reveal())
+	if err != nil {
+		return nil, err
+	}
+	return replay.NewRedis(redis.NewClient(options), "shellsetu:wag:"), nil
+}
+
+// redisOptions are the replay store's client options from its URL. Never retried: a SET NX that reached Redis and is
+// sent again answers "already there", a replay that was not one.
+func redisOptions(address string) (*redis.Options, error) {
+	options, err := redis.ParseURL(address)
 	if err != nil {
 		return nil, errors.New("WAG_REPLAY_REDIS_URL cannot be used")
 	}
-	// Never retried: a SET NX that reached Redis and is sent again answers "already there", a replay that was not one.
 	options.MaxRetries = -1
-	return replay.NewRedis(redis.NewClient(options), "shellsetu:wag:"), nil
+	return options, nil
 }
 
 // useKey sets the signer: the file's key, or the key service's, whose public half Start reads.
@@ -142,6 +152,9 @@ func (a *Authority) Ready() bool {
 	_, _, ok := a.signer.public()
 	return ok
 }
+
+// RequestsPerMinute bounds the token requests from one client network in a minute (WAG_TOKEN_REQUESTS_PER_MINUTE).
+func (a *Authority) RequestsPerMinute() int { return a.perMinute }
 
 // Issuer is the relay's issuer identifier.
 func (a *Authority) Issuer() string { return a.issuer }
