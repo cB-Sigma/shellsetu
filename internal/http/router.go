@@ -100,7 +100,7 @@ func NewRouter(deps Deps) http.Handler {
 	}
 	mux.HandleFunc("GET "+caPublicKeyPath, deps.Relay.caPublicKey)
 	if deps.WAG != nil {
-		endpoints := &wagEndpoints{authority: deps.WAG, trusted: deps.Relay.trustedProxies, limit: tokenLimiter{per: wagTokensPerMinute}}
+		endpoints := &wagEndpoints{authority: deps.WAG, trusted: deps.Relay.trustedProxies, limit: tokenLimiter{per: deps.WAG.RequestsPerMinute()}}
 		endpoints.register(mux)
 	}
 	// Unknown API paths answer JSON 404s, never the React app's index.html.

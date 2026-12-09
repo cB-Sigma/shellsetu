@@ -1448,6 +1448,9 @@ With `WAG_ACCESS=on` the relay is that authorization server. This first part is 
   no refresh token.
 - `/.well-known/oauth-authorization-server` advertises the JWT bearer grant with the WAG grant profile, and
   `/.well-known/jwks.json` holds the key the access tokens verify with.
+- Token requests are limited per client network (an IPv6 /64, an IPv4 address) to `WAG_TOKEN_REQUESTS_PER_MINUTE`
+  (120 by default). An agent asks once per resource and keeps its token for its lifetime, but a platform that runs
+  many agents behind few addresses (Claude's agents reach the relay from Anthropic's) may need it raised.
 
 Every registration names its issuer and keys, pins the tenant when the issuer is shared, and has a policy that names
 agents (never the issuer alone) and lists the `resources` they may ask for. For example:
@@ -2069,6 +2072,7 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_CONFIG` | unset | path to a JSON file `{"registrations": [...]}` in oauth-wag's shape: each trusted issuer with its keys, tenant pin, profile (`claude_tag` is opt-in) and policy. A policy must name agents (subjects, a subject prefix or claims such as `workspace`), never the issuer alone, and must list the `resources` its agents may ask for ([AI agents with WAG](#ai-agents-with-wag)) |
 | `RELAY_SIGNING_KEY` | unset | the relay's ES256 key for its access tokens: `file:/path` to a P-256 private key only its owner may read, or `awskms:`, `gcpkms:` or `azurekv:` as for `LOCAL_CA_KEY` (read in the background; tokens wait for it) |
 | `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m`. No refresh token is issued |
+| `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests one client network (an IPv6 /64, an IPv4 address) may make in a sliding minute, `10` to `6000`; over it the token endpoint answers 429. Raise it for a platform that runs many agents behind few addresses |
 | `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |
 | `RELAY_REPLICAS` | `1` | how many relays run behind one address. Above 1, WAG stays off without `WAG_REPLAY_REDIS_URL` |
 | `VAULT_ADDR` | unset | **switches certificates on** (needs sign-in): Vault's address, e.g. `https://vault.example`. The relay calls it to sign (and must reach it and trust its TLS certificate); the browser calls it for the keychain and while the relay cannot reach it, so Vault must also allow this page's origin (CORS). A `VAULT_ADDR` that is in the environment for another reason (a platform that sets it for every workload) switches this on too, and then needs the `OIDC_*` settings and the two `VAULT_*` ones below, or the relay refuses everything |

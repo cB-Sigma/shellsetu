@@ -234,6 +234,7 @@ INFO, at startup.
 | `token_endpoint` | string | no | where agents exchange grants |
 | `registrations` | string | no | the trusted issuers' registration ids from `WAG_CONFIG`, comma-separated |
 | `token_lifetime` | string | no | `WAG_TOKEN_LIFETIME` |
+| `token_requests_per_minute` | integer | no | `WAG_TOKEN_REQUESTS_PER_MINUTE` |
 | `replay` | string | no | where used grants are remembered: `memory` or `redis` (never the URL) |
 | `signing_key_source` | string | no | `RELAY_SIGNING_KEY`'s source: `file`, `awskms`, `gcpkms` or `azurekv` |
 

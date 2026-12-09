@@ -30,9 +30,11 @@ import (
 )
 
 const (
-	testRelayIssuer = "https://relay.example.test"
-	testResource    = "https://relay.example.test/mcp"
-	testWIP         = "https://wip.example.test"
+	// testTokensPerMinute is the token requests a test relay takes from one network in a minute.
+	testTokensPerMinute = 20
+	testRelayIssuer     = "https://relay.example.test"
+	testResource        = "https://relay.example.test/mcp"
+	testWIP             = "https://wip.example.test"
 )
 
 // syncBuffer is a log buffer the server's goroutines may write to while the test reads it.
@@ -74,7 +76,7 @@ func wagSettings(t *testing.T, issuer *devauth.WAGIssuer, signingKey config.Rela
 		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		signingKey = config.RelaySigningKey{Source: config.KeySourceFile, Private: config.NewSigningKey(key)}
 	}
-	return &config.WAG{Issuer: testRelayIssuer, TokenEndpoint: testRelayIssuer + config.WAGTokenPath, TokenLifetime: 5 * time.Minute,
+	return &config.WAG{Issuer: testRelayIssuer, TokenEndpoint: testRelayIssuer + config.WAGTokenPath, TokenLifetime: 5 * time.Minute, TokenRequestsPerMinute: testTokensPerMinute,
 		Registrations: []json.RawMessage{registration}, RegistrationNames: []string{"agents"}, SigningKey: signingKey}
 }
 
@@ -310,6 +312,8 @@ func TestMalformedTokenRequests(t *testing.T) {
 	form = wagForm(good)
 	form.Del("grant_type")
 	checkRefused(t, w, "no grant type", form, http.StatusBadRequest, "invalid_request")
+	form.Set("grant_type", "")
+	checkRefused(t, w, "an empty grant type", form, http.StatusBadRequest, "invalid_request")
 	checkNotAForm(t, w, good)
 	if logged := w.logs.String(); !strings.Contains(logged, "reason=request_invalid") || strings.Contains(logged, good) {
 		t.Errorf("malformed requests are not logged, or the grant is: %s", logged)
@@ -370,8 +374,72 @@ func TestANewNetworkIsNeverRefusedForRoom(t *testing.T) {
 	for i := 0; i < maxTokenNetworks; i++ {
 		limiter.allow(fmt.Sprintf("2001:db8:%x::/64", i), now)
 	}
-	if !limiter.allow("192.0.2.1", now) || len(limiter.recent) > maxTokenNetworks {
-		t.Errorf("a newcomer was refused when the limiter was full (%d networks)", len(limiter.recent))
+	if !limiter.allow("192.0.2.1", now) || limiter.order.Len() > maxTokenNetworks || len(limiter.entries) != limiter.order.Len() {
+		t.Errorf("a newcomer was refused when the limiter was full (%d networks)", limiter.order.Len())
+	}
+}
+
+func TestAFullLimiterForgetsTheLeastRecentlyUsedNetwork(t *testing.T) {
+	limiter := tokenLimiter{per: 1}
+	now := time.Now()
+	key := func(i int) string { return fmt.Sprintf("2001:db8:%x::/64", i) }
+	for i := 0; i < maxTokenNetworks; i++ {
+		limiter.allow(key(i), now)
+	}
+	// The first network asks again (refused: its minute is used up), so the second is now the least recently used.
+	if limiter.allow(key(0), now) {
+		t.Fatal("the first network got a second request in its minute")
+	}
+	if !limiter.allow("192.0.2.1", now) {
+		t.Fatal("a newcomer was refused")
+	}
+	if _, kept := limiter.entries[key(0)]; !kept {
+		t.Error("the most recently used network was forgotten")
+	}
+	if _, kept := limiter.entries[key(1)]; kept {
+		t.Error("the least recently used network was kept")
+	}
+	if limiter.allow(key(0), now) {
+		t.Error("the kept network's count was lost")
+	}
+}
+
+func TestTheTokenLimitSlides(t *testing.T) {
+	limiter := tokenLimiter{per: 4}
+	start := time.Now()
+	for i := 0; i < 4; i++ {
+		if !limiter.allow("192.0.2.1", start) {
+			t.Fatalf("request %d refused", i)
+		}
+	}
+	checks := []struct {
+		after time.Duration
+		ok    bool
+	}{
+		{30 * time.Second, false}, // still this minute: 4 counted
+		{61 * time.Second, true},  // the last minute's 4, 59/60 still covered: 3.93, room for 1
+		{90 * time.Second, true},  // half of the last minute's 4, plus the 1: 3, room for 1 more
+		{90 * time.Second, false}, // 2 + 2
+		{3 * time.Minute, true},   // everything forgotten
+	}
+	for i, check := range checks {
+		if got := limiter.allow("192.0.2.1", start.Add(check.after)); got != check.ok {
+			t.Errorf("check %d at +%s: %v, want %v", i, check.after, got, check.ok)
+		}
+	}
+}
+
+// BenchmarkAFullLimiterAdmitsNewcomers measures a newcomer's cost once the limiter is full: constant, whatever
+// maxTokenNetworks is (go test -run x -bench FullLimiter ./internal/http/).
+func BenchmarkAFullLimiterAdmitsNewcomers(b *testing.B) {
+	limiter := tokenLimiter{per: 120}
+	now := time.Now()
+	for i := 0; i < maxTokenNetworks; i++ {
+		limiter.allow(fmt.Sprintf("10.%d.%d.%d", i>>16, (i>>8)&255, i&255), now)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		limiter.allow(fmt.Sprintf("2001:db8:%x::/64", i), now)
 	}
 }
 
@@ -401,7 +469,7 @@ func checkNotAForm(t *testing.T, w *wagWorld, assertion string) {
 func TestTokenRequestsAreRateLimited(t *testing.T) {
 	w := newWAGWorld(t)
 	form := url.Values{"grant_type": {"nothing"}}
-	for i := 0; i < wagTokensPerMinute; i++ {
+	for i := 0; i < testTokensPerMinute; i++ {
 		if status, _ := w.exchange(t, form); status != http.StatusBadRequest {
 			t.Fatalf("request %d: %d", i, status)
 		}

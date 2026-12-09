@@ -255,3 +255,35 @@ func TestAFIFOAsWAGConfigDoesNotHoldStartup(t *testing.T) {
 		t.Fatal("reading a FIFO held startup")
 	}
 }
+
+func TestWAGConfigNamesItsMemberExactly(t *testing.T) {
+	registration, _ := json.Marshal(testRegistration(t))
+	list := "[" + string(registration) + "]"
+	cases := map[string]string{
+		"another case":                     `{"REGISTRATIONS":` + list + `}`,
+		"a duplicate in another case":      `{"registrations":` + list + `,"REGISTRATIONS":` + list + `}`,
+		"a duplicate in another case, too": `{"Registrations":` + list + `,"registrations":` + list + `}`,
+	}
+	for name, contents := range cases {
+		path := writeWAGFile(t, "wag.json", []byte(contents), 0o644)
+		if w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGConfig: path})); w != nil || !strings.Contains(warnings, "is not one JSON object") {
+			t.Errorf("%s: %+v, %q", name, w, warnings)
+		}
+	}
+}
+
+func TestTheTokenRequestLimitIsASetting(t *testing.T) {
+	if w, _ := wagWarning(wagEnv(t, nil)); w == nil || w.TokenRequestsPerMinute != 120 {
+		t.Fatalf("default: %+v", w)
+	}
+	for value, want := range map[string]int{"10": 10, "6000": 6000, "500": 500} {
+		if w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGTokenRequests: value})); w == nil || w.TokenRequestsPerMinute != want || warnings != "" {
+			t.Errorf("%s: %+v, %q", value, w, warnings)
+		}
+	}
+	for _, value := range []string{"9", "6001", "0", "-5", "lots", "1e3"} {
+		if w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGTokenRequests: value})); w != nil || !strings.Contains(warnings, keyWAGTokenRequests) {
+			t.Errorf("%s: %+v, %q", value, w, warnings)
+		}
+	}
+}
