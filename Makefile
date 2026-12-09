@@ -89,4 +89,6 @@ web-dev:
 e2e: web
 	go build -o bin/devsshd ./scripts/devsshd
 	go build -o bin/e2e-server ./scripts/e2e/server
+	go build -o bin/shellsetu ./cmd/shellsetu
+	go build -o bin/e2e-mcpclient ./scripts/e2e/mcpclient
 	node scripts/e2e/run.cjs

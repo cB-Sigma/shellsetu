@@ -53,6 +53,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/assist"
 	"github.com/cb-sigma/shellsetu/internal/config"
 	httpapi "github.com/cb-sigma/shellsetu/internal/http"
@@ -61,7 +62,7 @@ import (
 
 // options are the command line's flags.
 type options struct {
-	listen, dist, targetList, caKey, allowed, addressList, hostList, keychainDriver, autoLock, sshTargets             string
+	listen, dist, targetList, caKey, allowed, addressList, hostList, keychainDriver, autoLock, sshTargets, wag, wagCA string
 	maxSessions                                                                                                       int
 	keychain, stepCA, localCA, vaultUnreachable, netBird, tailscale, discovery, keychainAWS, keychainGCP, ai, verbose bool
 }
@@ -89,6 +90,8 @@ func parseFlags() options {
 	flag.BoolVar(&o.ai, "ai", false, "AI suggestions on, without sign-in, answered by a fake Anthropic API (printed as \"ai\")")
 	flag.StringVar(&o.keychainDriver, "keychain-driver", "", "KEYCHAIN_DRIVER: auto (also when empty), vault, local or off")
 	flag.StringVar(&o.autoLock, "keychain-autolock", "", "KEYCHAIN_AUTOLOCK_MIN: minutes an unlocked browser keychain stays open (empty: 15)")
+	flag.StringVar(&o.wag, "wag", "", "WAG mode: the relay's own agents (a stand-in platform's grants, the agent deploy for agentbox), whose remote MCP service is this resource; the grant minter's address is printed as \"wag\"")
+	flag.StringVar(&o.wagCA, "wag-ca", "", "with -wag: the SSH CA key file the relay signs the agents' certificates with")
 	flag.BoolVar(&o.verbose, "verbose", false, "log at info level: the relay's opened and closed lines, with how a session ended (for running it by hand; the suite does not)")
 	flag.Parse()
 	return o
@@ -140,10 +143,7 @@ func main() {
 		fail(err)
 	}
 	fakes := startFakes(o, "http://"+listener.Addr().String(), targets)
-	var access *httpapi.Access
-	if fakes != nil {
-		access = fakes.access
-	}
+	access, wag := accessOf(o, fakes, listener.Addr().String(), logger)
 	script, _ := runtimeenv.Script(os.Environ())
 	handler := httpapi.NewRouter(httpapi.Deps{
 		Logger:     logger,
@@ -157,7 +157,11 @@ func main() {
 		PersonalNetworks: personal.Personal.Networks,
 		Assist:           assistant(personal, ai, logger),
 		Keychain:         keychainSettings(o, personal, fakes),
+		WAG:              wagAuthority(wag),
 	})
+	if wag != nil {
+		fmt.Println(wag.line)
+	}
 	if fakes != nil {
 		fakes.run(relay, logger)
 		for _, line := range fakes.lines {
@@ -170,6 +174,29 @@ func main() {
 	// The suite reads this line to learn the port; in signed-in mode it comes after the fakes' addresses.
 	fmt.Printf("listening %s\n", listener.Addr())
 	_ = http.Serve(listener, handler)
+}
+
+// accessOf is the relay's access settings: the signed-in fakes', WAG mode's (with its authorization server), or none.
+func accessOf(o options, fakes *signedIn, address string, logger *slog.Logger) (*httpapi.Access, *wagRelay) {
+	if o.wag != "" {
+		wag, err := newWAGRelay(wagOrigin(address), o.wag, o.wagCA, logger)
+		if err != nil {
+			fail(err)
+		}
+		return wag.access, wag
+	}
+	if fakes != nil {
+		return fakes.access, nil
+	}
+	return nil, nil
+}
+
+// wagAuthority is WAG mode's authorization server; nil without it.
+func wagAuthority(wag *wagRelay) *agentauth.Authority {
+	if wag == nil {
+		return nil
+	}
+	return wag.authority
 }
 
 // keychainSettings is as with KEYCHAIN_DRIVER and KEYCHAIN_AUTOLOCK_MIN in production; with -keychain-aws or

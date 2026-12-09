@@ -329,6 +329,55 @@ ERROR. The grant was good, but the relay's signing key did not sign; the agent i
 | `registration` | string | no | the registration the grant matched |
 | `cause` | string | no | why the signature failed |
 
+## The remote MCP service
+
+`shellsetu mcp serve --http` ([The remote MCP service](GUIDE.md#the-remote-mcp-service)) writes JSON lines on standard
+error, with the same `time`, `level` and `msg` as the relay's.
+
+### `remote MCP service serving`
+
+INFO, at startup.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `listen` | string | no | the address it listens on |
+| `resource` | string | no | its resource (`--resource`) |
+| `authorization_server` | string | no | the relay's issuer identifier its tokens must name |
+| `relay` | string | no | where it reaches the relay |
+| `tls` | boolean | no | whether it serves TLS itself |
+
+### `mcp tool call`
+
+INFO. One per tool call of an agent's, when it has ended. Never what the call carried or returned (no command,
+output, path or file content) and never a token, key or certificate.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `agent` | string | no | the agent, `wag:<name>` |
+| `tool` | string | no | `list_servers`, `run_command`, `read_file` or `write_file` |
+| `target` | string | no | the server the call named (empty for `list_servers`) |
+| `outcome` | string | no | `ok`, `failed` (the tool answered with an error: refused by the relay or the server, a timeout) or `error` (the call itself failed) |
+| `duration_ms` | integer | no | how long it took |
+
+### `mcp session refused`
+
+INFO. A new MCP session over a limit: 429.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `agent` | string | no | the agent, `wag:<name>` |
+| `reason` | string | no | `max_sessions` or `max_sessions_per_agent` |
+
+### `the relay's keys cannot be read`
+
+WARN. A token named a key the service does not hold, and the relay's metadata or key set could not be read, or the
+metadata names another issuer than `--authorization-server`. The request is answered 500; nothing is accepted until
+the keys can be read.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `cause` | string | no | why |
+
 ## The access service
 
 ### `access service unreachable`

@@ -40,6 +40,24 @@ const (
 type KnownHosts struct {
 	path string
 	mu   sync.Mutex
+	// memory holds them instead of a file (path empty): NewMemoryKnownHosts.
+	memory map[string]KnownHost
+}
+
+// NewMemoryKnownHosts are known hosts kept in this process's memory only, starting from seed (nil: none): what the
+// remote MCP service trusts, which writes nothing.
+func NewMemoryKnownHosts(seed map[string]KnownHost) *KnownHosts {
+	memory := map[string]KnownHost{}
+	for name, known := range seed {
+		memory[name] = known
+	}
+	return &KnownHosts{memory: memory}
+}
+
+// ReadKnownHostsFile reads a known hosts file in this client's own form (one relay's file under the configuration
+// directory's known_hosts), for NewMemoryKnownHosts; it is never written.
+func ReadKnownHostsFile(path string) (map[string]KnownHost, error) {
+	return (&KnownHosts{path: path}).read()
 }
 
 // NewKnownHosts is the known hosts of the relay named server, kept under dir.
@@ -52,6 +70,13 @@ func NewKnownHosts(dir, server string) *KnownHosts {
 func (k *KnownHosts) Path() string { return k.path }
 
 func (k *KnownHosts) read() (map[string]KnownHost, error) {
+	if k.memory != nil {
+		all := make(map[string]KnownHost, len(k.memory))
+		for name, known := range k.memory {
+			all[name] = known
+		}
+		return all, nil
+	}
 	text, err := os.ReadFile(k.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]KnownHost{}, nil
@@ -67,6 +92,10 @@ func (k *KnownHosts) read() (map[string]KnownHost, error) {
 }
 
 func (k *KnownHosts) write(all map[string]KnownHost) error {
+	if k.memory != nil {
+		k.memory = all
+		return nil
+	}
 	text, err := json.MarshalIndent(all, "", "  ")
 	if err != nil {
 		return err

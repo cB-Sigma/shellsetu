@@ -14,6 +14,7 @@ import (
 	"github.com/cb-sigma/shellsetu/internal/cli/clitest"
 	"github.com/cb-sigma/shellsetu/internal/cli/relayclient"
 	"github.com/cb-sigma/shellsetu/internal/cli/signin"
+	"github.com/cb-sigma/shellsetu/internal/sshclient"
 )
 
 func openAs(world *clitest.World, kind string) (*Account, error) {
@@ -108,5 +109,63 @@ func TestAnUnlistedRelayWithSignInOffIsRefused(t *testing.T) {
 	account, err := Open(context.Background(), Options{Server: relay.URL, Dir: dir, Store: signin.NewStore(dir), Kind: relayclient.KindAgent})
 	if !errors.Is(err, signin.ErrRelayNotListed) || account != nil || asked != 0 {
 		t.Errorf("an unlisted relay with sign-in off: %v, asked %d times", err, asked)
+	}
+}
+
+// ForAgent (the remote MCP service) has nothing stored: the bearer token is given, the host keys are kept in memory,
+// and a connection logs in as the one principal of the certificate the relay signs.
+func TestAnAccountForAnAgentLogsInAsItsCertificatesPrincipal(t *testing.T) {
+	world := clitest.New(t, clitest.Options{AgentApp: true})
+	session := world.SignInAgent(t)
+	known := NewMemoryKnownHosts(nil)
+	account, err := ForAgent(context.Background(), AgentOptions{Server: world.Relay, KnownHosts: known,
+		Token: func(context.Context) (string, error) { return session.Bearer(), nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := account.Find(context.Background(), clitest.WebName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := account.Run(context.Background(), Request{Target: target, HostKeys: trustNew, Command: "echo in"}, 1024, 10*time.Second)
+	if err != nil || string(result.Stdout) != "in\n" {
+		t.Fatalf("result %+v: %v", result, err)
+	}
+	if principal := account.certificatePrincipal(); principal == "" {
+		t.Error("no principal was logged in as")
+	}
+	if kept, _ := known.read(); len(kept) != 1 {
+		t.Errorf("the host key was not kept in memory: %v", kept)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(world.Dir, "known_hosts")); len(entries) != 0 {
+		t.Errorf("known hosts were written: %v", entries)
+	}
+}
+
+// The remote MCP service's known hosts start from a file that is read once and never written.
+func TestKnownHostsInMemoryNeverWriteTheirSeed(t *testing.T) {
+	dir := t.TempDir()
+	onDisk := NewKnownHosts(dir, "https://relay.example.test")
+	key := sshclient.HostKey{Type: "ssh-ed25519", Fingerprint: "SHA256:one", PublicKey: "AAAA"}
+	if err := onDisk.Trust("web-1", key); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(onDisk.Path())
+	seed, err := ReadKnownHostsFile(onDisk.Path())
+	if err != nil || len(seed) != 1 {
+		t.Fatalf("%v %v", seed, err)
+	}
+	memory := NewMemoryKnownHosts(seed)
+	if verdict, _, _ := memory.Check("web-1", key); verdict != VerdictTrusted {
+		t.Errorf("the seed is not trusted: %s", verdict)
+	}
+	if err := memory.Trust("web-2", sshclient.HostKey{Type: "ssh-ed25519", Fingerprint: "SHA256:two", PublicKey: "BBBB"}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(onDisk.Path()); string(after) != string(before) {
+		t.Error("the file was written")
+	}
+	if _, err := ReadKnownHostsFile(filepath.Join(dir, "missing.json")); err != nil {
+		t.Errorf("a missing file: %v", err)
 	}
 }

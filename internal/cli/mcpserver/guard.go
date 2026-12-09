@@ -21,6 +21,9 @@ type Guard struct {
 	// (ReadOnlyCommand). A convenience against mistakes, not a security boundary: the server's own permissions for
 	// the user logged in as are the boundary.
 	ReadOnly bool
+	// AllListed allows every listed server the relay lists, whatever Allow says: the remote MCP service, where the
+	// relay lists an agent only the servers its mapping allows, and refuses it any other.
+	AllListed bool
 }
 
 // Allowed reports whether the agent may use target: a listed server whose name or ID a pattern matches. A personal
@@ -28,6 +31,9 @@ type Guard struct {
 func (g Guard) Allowed(target relayclient.Target) bool {
 	if relayclient.IsPersonal(target) {
 		return false
+	}
+	if g.AllListed {
+		return true
 	}
 	for _, pattern := range g.Allow {
 		pattern = strings.ToLower(strings.TrimSpace(pattern))

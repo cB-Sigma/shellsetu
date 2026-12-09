@@ -57,6 +57,7 @@ Usage:
   shellsetu ssh [options] <server> [-- command...]
   shellsetu forget-host [--server URL] <server>
   shellsetu mcp [--server URL] --allow <patterns> [--read-only] [--user name] [--identity file]
+  shellsetu mcp serve --http <host:port> --relay URL --resource URL [options]   (the remote MCP service, WAG)
   shellsetu version
 
 <server> is a listed server's name, ID or address (host:port when its port is not 22), or, where the relay allows

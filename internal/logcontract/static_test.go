@@ -108,8 +108,15 @@ func scan(t *testing.T) []call {
 	return calls
 }
 
-// isSkipped reports whether dir is a skipped directory or inside one.
+// scanned are directories inside skipped ones whose code is a service's, documented in docs/LOGS.md: the remote MCP
+// service (`shellsetu mcp serve --http`), which logs where it is deployed, as the relay does.
+var scanned = map[string]bool{"internal/cli/mcphttp": true}
+
+// isSkipped reports whether dir is a skipped directory or inside one, and not one of scanned.
 func isSkipped(dir string) bool {
+	if scanned[filepath.ToSlash(dir)] {
+		return false
+	}
 	for d := dir; d != "." && d != "/" && d != ""; d = filepath.ToSlash(filepath.Dir(d)) {
 		if skipped[d] {
 			return true

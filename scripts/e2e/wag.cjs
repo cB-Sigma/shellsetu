@@ -1,0 +1,114 @@
+// The remote MCP service for the relay's own agents (WAG): a relay in WAG mode (a stand-in platform's grants, the
+// agent deploy mapped to agentbox, the agents' certificates signed with the development servers' CA), `shellsetu mcp
+// serve --http` on loopback in front of it, and an AI agent (scripts/e2e/mcpclient, the go-sdk's MCP client) that
+// gets a grant, exchanges it at the relay and uses the service's tools. agentbox is a development server whose user
+// is agent-deploy: it takes only a certificate for that principal.
+"use strict";
+
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const { DevSSHD, bin, freePort, repo } = require("./lib.cjs");
+
+/** Starts command, keeping its standard error, and resolves when it writes a line matching pattern there. */
+function startLogging(command, args, pattern) {
+	const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+	const output = { text: "" };
+	const ready = new Promise((resolve, reject) => {
+		child.stderr.on("data", data => {
+			output.text += data;
+			if (pattern.test(output.text)) resolve();
+		});
+		child.on("exit", code => reject(new Error(`${path.basename(command)} exited with ${code}: ${output.text.slice(-400)}`)));
+		setTimeout(() => reject(new Error(`${path.basename(command)} did not start: ${output.text.slice(-400)}`)), 15000);
+	});
+	const stop = () => new Promise(resolve => {
+		if (child.exitCode !== null) return resolve();
+		child.on("exit", resolve);
+		child.kill("SIGTERM");
+	});
+	return { child, ready, output, stop };
+}
+
+/** Resolves with the match of pattern in what child prints on its standard output. */
+function printed(child, pattern) {
+	return new Promise((resolve, reject) => {
+		let text = "";
+		child.stdout.on("data", data => {
+			text += data;
+			const match = text.match(pattern);
+			if (match) resolve(match);
+		});
+		child.on("exit", code => reject(new Error(`exited with ${code}`)));
+	});
+}
+
+/** Checks that the service logged each tool call by agent, and nothing a call carried; resolves with the count. */
+function checkToolLog(text) {
+	const calls = text.split("\n").filter(line => line.includes('"msg":"mcp tool call"'));
+	const wanted = calls.filter(line => line.includes('"agent":"wag:deploy"') && line.includes('"duration_ms"') && line.includes('"outcome"'));
+	if (calls.length < 5 || wanted.length !== calls.length) throw new Error(`${calls.length} lines: ${calls.join(" | ")}`);
+	if (/agent-was-here|written by the remote MCP service|Bearer|eyJ/.test(text)) throw new Error("the log holds what a call carried, or a token");
+	return `${calls.length} lines`;
+}
+
+/** Runs the agent and resolves with its lines: [{ ok, name, detail }]. */
+function runAgent(args) {
+	return new Promise((resolve, reject) => {
+		const child = spawn(path.join(bin, "e2e-mcpclient"), args, { stdio: ["ignore", "pipe", "inherit"] });
+		let text = "";
+		child.stdout.on("data", data => (text += data));
+		child.on("error", reject);
+		child.on("exit", () =>
+			resolve(
+				text
+					.split("\n")
+					.filter(Boolean)
+					.map(line => {
+						const [verdict, name, detail] = line.split("\t");
+						return { ok: verdict === "PASS", name, detail };
+					}),
+			),
+		);
+	});
+}
+
+async function wag(env, check) {
+	const agentbox = new DevSSHD({ port: await freePort(), credentials: path.join(env.work, "agentbox"), root: path.join(env.work, "agentbox-root"), user: "agent-deploy" });
+	fs.mkdirSync(agentbox.root, { recursive: true });
+	fs.mkdirSync(agentbox.credentials, { recursive: true });
+	for (const shared of ["ca_key", "id_ed25519"]) fs.copyFileSync(env.dev.file(shared), agentbox.file(shared));
+	await agentbox.start();
+	const mcpPort = await freePort();
+	// A resource is https: the service serves TLS with a certificate the agent trusts.
+	const resource = `https://127.0.0.1:${mcpPort}/mcp`;
+	const tlsDir = path.join(env.work, "mcp-tls");
+	fs.mkdirSync(tlsDir, { recursive: true });
+	await new Promise((resolve, reject) => spawn(path.join(bin, "e2e-mcpclient"), ["cert", tlsDir], { stdio: "inherit" }).on("exit", code => (code === 0 ? resolve() : reject(new Error(`cert: ${code}`)))));
+	const relay = startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`, "-wag", resource, "-wag-ca", env.dev.file("ca_key"), "-verbose"], /^/);
+	// Its standard output says when it is ready (printed below); its standard error is only kept.
+	relay.ready.catch(() => {});
+	let service;
+	try {
+		const [, mint, relayAddress] = await printed(relay.child, /wag (\S+)\nlistening (\S+)\n/);
+		const relayBase = `http://${relayAddress}`;
+		service = startLogging(path.join(bin, "shellsetu"), ["mcp", "serve", "--http", `127.0.0.1:${mcpPort}`, "--relay", relayBase, "--resource", resource, "--tls-cert", path.join(tlsDir, "cert.pem"), "--tls-key", path.join(tlsDir, "key.pem"), "--accept-new-host-keys"], /remote MCP service serving/);
+		await service.ready;
+		for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-mint", mint, "-ca", path.join(tlsDir, "cert.pem")])) {
+			await check(`wag: ${result.name}`, async () => {
+				if (!result.ok) throw new Error(result.detail);
+				return result.detail;
+			});
+		}
+		await check("wag: the certificate carried the agent's principal", async () => {
+			if (!/msg="certificate issued" user=wag:deploy .*principal=agent-deploy/.test(relay.output.text)) throw new Error("the relay logged no certificate for agent-deploy");
+		});
+		await check("wag: the service logs each tool call by agent, without what it carried", async () => checkToolLog(service.output.text));
+	} finally {
+		await service?.stop();
+		await relay.stop();
+		await agentbox.stop("SIGTERM");
+	}
+}
+
+module.exports = { wag };

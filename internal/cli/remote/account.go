@@ -39,6 +39,56 @@ type Account struct {
 	mu      sync.Mutex
 	session *signin.Session
 	issued  *issued
+	// certificateUser logs in as the signed certificate's one principal when a request names no user (ForAgent).
+	certificateUser bool
+}
+
+// AgentOptions are what ForAgent needs: the relay, the agent's bearer token, and the host keys to trust.
+type AgentOptions struct {
+	Server string
+	HTTP   *http.Client
+	// UserAgent names the program in requests to the relay.
+	UserAgent string
+	// Token answers the agent's current access token: the relay's own (WAG), which the relay checks itself.
+	Token func(ctx context.Context) (string, error)
+	// KnownHosts are the host keys trusted; in memory (NewMemoryKnownHosts), never a file.
+	KnownHosts *KnownHosts
+}
+
+// ForAgent is an account for one of the relay's own agents (WAG) that the remote MCP service acts for: no stored
+// sign-in and nothing written; the bearer token is the agent's access token, every request says clientKind "agent",
+// and a connection logs in as the one principal of the certificate the relay signs for the agent.
+func ForAgent(ctx context.Context, options AgentOptions) (*Account, error) {
+	server, err := relayclient.ParseServer(options.Server)
+	if err != nil {
+		return nil, err
+	}
+	if options.HTTP == nil {
+		options.HTTP = relayclient.HTTPClient()
+	}
+	token := options.Token
+	account := &Account{
+		Relay: &relayclient.Client{Server: server, HTTP: options.HTTP, Kind: relayclient.KindAgent, UserAgent: options.UserAgent,
+			Token: func(ctx context.Context, _ bool) (string, error) { return token(ctx) }},
+		Server: relayclient.Name(server), KnownHosts: options.KnownHosts, http: options.HTTP, now: time.Now, certificateUser: true,
+	}
+	if account.Config, err = account.Relay.Config(ctx); err != nil {
+		return nil, err
+	}
+	if !account.Config.SignsCertificates() {
+		return nil, errors.New("the relay signs no certificates: its agents cannot log in through this service")
+	}
+	return account, nil
+}
+
+// certificatePrincipal is the one principal of the certificate signed last; empty when there is none, or several.
+func (a *Account) certificatePrincipal() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.issued == nil || len(a.issued.principals) != 1 {
+		return ""
+	}
+	return a.issued.principals[0]
 }
 
 // Options are what Open needs.
@@ -247,6 +297,7 @@ func chosen(found *relayclient.Target, typed, flag int, err error) (relayclient.
 
 // issued is a key the relay signed, kept in memory only, and reused while it has time left (see reusable).
 type issued struct {
+	principals  []string
 	identity    sshclient.Identity
 	claim       relayclient.Claim
 	validBefore time.Time
@@ -296,7 +347,7 @@ func (a *Account) certificate(ctx context.Context) (sshclient.Identity, relaycli
 	}
 	next := &issued{
 		identity: identity, claim: relayclient.Claim{Serial: info.Certificate.Serial, Fingerprint: info.Fingerprint},
-		validBefore: time.Unix(info.Certificate.ValidBefore, 0),
+		validBefore: time.Unix(info.Certificate.ValidBefore, 0), principals: info.Certificate.Principals,
 	}
 	next.lifetime = next.validBefore.Sub(time.Unix(info.Certificate.ValidAfter, 0))
 	a.mu.Lock()

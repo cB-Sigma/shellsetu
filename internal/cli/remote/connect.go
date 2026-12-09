@@ -63,9 +63,9 @@ func (a *Account) Connect(ctx context.Context, request Request) (*sshclient.Conn
 			target.Port = port
 		}
 	}
-	user := request.User
-	if user == "" {
-		user = DefaultUser
+	user, err := a.userFor(request)
+	if err != nil {
+		return nil, err
 	}
 	options := sshclient.Options{
 		Dial: func(ctx context.Context) (net.Conn, error) {
@@ -91,6 +91,21 @@ func (a *Account) Connect(ctx context.Context, request Request) (*sshclient.Conn
 		}
 	}
 	return sshclient.Connect(options), nil
+}
+
+// userFor is the user a connection logs in as: the one asked for; for an agent's account (ForAgent) the certificate's
+// one principal; otherwise DefaultUser.
+func (a *Account) userFor(request Request) (string, error) {
+	switch {
+	case request.User != "":
+		return request.User, nil
+	case !a.certificateUser:
+		return DefaultUser, nil
+	}
+	if principal := a.certificatePrincipal(); principal != "" {
+		return principal, nil
+	}
+	return "", errors.New("the relay signed a certificate without exactly one principal: there is no user to log in as")
 }
 
 func orStep(step func(sshclient.Step)) func(sshclient.Step) {
