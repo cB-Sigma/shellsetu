@@ -97,7 +97,7 @@ export function IdentityDialog({ state }: Readonly<{ state: IdentityDialogState 
 				setProblem(`${file.name} is too large to be a key or certificate.`);
 				continue;
 			}
-			accept(await file.text(), file.name, into);
+			accept(await file.text(), file.name, into); // NOSONAR: files are read in the order picked; each one can change where the next is filed
 		}
 	};
 
@@ -274,7 +274,7 @@ export function IdentityDialog({ state }: Readonly<{ state: IdentityDialogState 
 								id={passId}
 								className="input"
 								type="password"
-								autoFocus
+								autoFocus // NOSONAR: the passphrase field of the dialog the person just opened
 								autoComplete="off"
 								value={passphrase}
 								aria-invalid={check.wrong || undefined}

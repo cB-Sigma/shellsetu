@@ -113,10 +113,10 @@ export abstract class CloudDriver<H extends Held> implements KeychainDriver {
 	protected async retrying<T>(attempt: () => Promise<T>, worthRetrying: (error: unknown) => boolean = error => this.retryable(error)): Promise<T> {
 		for (let n = 0; ; n++) {
 			try {
-				return await attempt();
+				return await attempt(); // NOSONAR: retrying: each attempt waits for the previous one and its backoff
 			} catch (error) {
 				if (!worthRetrying(error) || n >= RETRIES) throw error;
-				await this.sleep(BACKOFF_MS * 2 ** n * (0.5 + randomFraction()));
+				await this.sleep(BACKOFF_MS * 2 ** n * (0.5 + randomFraction())); // NOSONAR: retrying: the backoff between attempts
 			}
 		}
 	}
@@ -230,9 +230,9 @@ export abstract class CloudDriver<H extends Held> implements KeychainDriver {
 	get(identityId: string) {
 		return this.guarded(async operation => {
 			const { document } = await this.readCurrent(operation);
-			return credentialFrom(document.index, identityId, async path => {
+			return credentialFrom(document.index, identityId, path => {
 				const [kind, id] = path.split("/") as [EntryKind, string];
-				return entryOf(document, kind, id);
+				return Promise.resolve(entryOf(document, kind, id));
 			});
 		});
 	}

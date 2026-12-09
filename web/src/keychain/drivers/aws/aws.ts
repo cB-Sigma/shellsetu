@@ -213,8 +213,8 @@ export class AwsDriver extends CloudDriver<AwsHeld> {
 		for (const wait of STALE_WAITS) {
 			const standing = this.standing(read, mustExist, WRITTEN_FOR_MS);
 			if (standing !== "behind") return { read, standing };
-			await this.sleep(wait);
-			read = await this.read(operation);
+			await this.sleep(wait); // NOSONAR: polling: each read waits for the pause after the previous one
+			read = await this.read(operation); // NOSONAR: polling: each read waits for the pause after the previous one
 		}
 		return { read, standing: this.standing(read, mustExist, WRITTEN_FOR_MS) };
 	}

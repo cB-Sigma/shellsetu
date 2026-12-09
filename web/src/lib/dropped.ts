@@ -24,7 +24,7 @@ async function walk(entry: FileSystemEntry, prefix: string, out: UploadEntry<Fil
 		const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
 		out.push({ file, relativePath: prefix + entry.name });
 	} else if (entry.isDirectory) {
-		for (const child of await readAll((entry as FileSystemDirectoryEntry).createReader())) await walk(child, `${prefix}${entry.name}/`, out);
+		for (const child of await readAll((entry as FileSystemDirectoryEntry).createReader())) await walk(child, `${prefix}${entry.name}/`, out); // NOSONAR: walked in order under a cap on the number of files, which needs one entry at a time
 	}
 }
 
@@ -40,7 +40,7 @@ export function droppedFiles(transfer: DataTransfer): Promise<UploadEntry<File>[
 		const out: UploadEntry<File>[] = [];
 		for (let i = 0; i < items.length; i++) {
 			const entry = entries[i];
-			if (entry?.isDirectory) await walk(entry, "", out);
+			if (entry?.isDirectory) await walk(entry, "", out); // NOSONAR: walked in order under a cap on the number of files, which needs one entry at a time
 			else if (plain[i]) out.push({ file: plain[i]!, relativePath: plain[i]!.name });
 		}
 		return out;

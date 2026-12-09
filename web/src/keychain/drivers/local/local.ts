@@ -184,7 +184,7 @@ export class LocalDriver implements LockableDriver {
 			const rev = await this.sameKeychain(epoch);
 			const next = change(await this.index(dek));
 			const put = new Map<string, Sealed>([[INDEX_RECORD, await seal(dek, this.aad(INDEX_RECORD), storedIndex(next.index))]]);
-			for (const [name, secret] of next.put ?? []) put.set(name, await seal(dek, this.aad(name), { v: FORMAT, ...secret }));
+			for (const [name, secret] of next.put ?? []) put.set(name, await seal(dek, this.aad(name), { v: FORMAT, ...secret })); // NOSONAR: a few records, sealed in order inside one write attempt
 			this.still(epoch);
 			const outcome = await this.commit(rev, { put, remove: next.remove });
 			if (outcome === "written") {
@@ -312,7 +312,7 @@ export class LocalDriver implements LockableDriver {
 		const named = [INDEX_RECORD, ...recordNames(index)];
 		const records = new Map<string, Sealed>();
 		for (const name of named) {
-			const sealed = sanitizeSealed(await this.options.backend.read(name));
+			const sealed = sanitizeSealed(await this.options.backend.read(name)); // NOSONAR: records read in order from the browser's store
 			if (sealed) records.set(name, sealed);
 		}
 		await this.sameKeychain(epoch);
@@ -354,13 +354,13 @@ export class LocalDriver implements LockableDriver {
 		const index = sanitizeIndex(await open(INDEX_RECORD));
 		const imported: Imported = { keys: [], identities: [], skipped: 0 };
 		for (const summary of index.keys) {
-			const secret = sanitizeKeySecret(await open(`keys/${summary.id}`));
+			const secret = sanitizeKeySecret(await open(`keys/${summary.id}`)); // NOSONAR: entries imported one at a time from the person's Vault, in index order
 			if (secret) imported.keys.push({ summary, secret });
 			else imported.skipped++;
 		}
 		const keyIds = new Set(imported.keys.map(key => key.summary.id));
 		for (const summary of index.identities) {
-			const identity = await importedIdentity(summary, keyIds, open);
+			const identity = await importedIdentity(summary, keyIds, open); // NOSONAR: entries imported one at a time from the person's Vault, in index order
 			if (identity) imported.identities.push(identity);
 			else imported.skipped++;
 		}

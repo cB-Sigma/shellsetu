@@ -162,7 +162,7 @@ export default function Viewer({ session, controller, entry }: Readonly<{ sessio
 							className="viewer-editor"
 							aria-label={`Contents of ${entry.name}`}
 							value={draft}
-							autoFocus
+							autoFocus // NOSONAR: the editor the person just opened
 							spellCheck={false}
 							onChange={event => setDraft(event.target.value)}
 							onKeyDown={event => {

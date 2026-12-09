@@ -7,6 +7,7 @@
  * and reads can be made to answer the version before the last (`staleReads`), as AWS's eventually consistent reads can.
  */
 import type { AwsKeychainConfig } from "../../../config";
+import { settle } from "../../../lib/settle";
 
 export const FAKE_AWS: AwsKeychainConfig = { region: "eu-central-1", roleArn: "arn:aws:iam::123456789012:role/shellsetu-keychain", secretPrefix: "shellsetu/kc/" };
 
@@ -104,7 +105,7 @@ export class FakeAws {
 
 	constructor(readonly settings: AwsKeychainConfig = FAKE_AWS) {}
 
-	readonly fetcher = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+	readonly fetcher = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => settle(() => {
 		if (this.offline) throw new TypeError("Failed to fetch");
 		const url = input instanceof Request ? input.url : input.toString();
 		const headers = new Headers(init?.headers);
@@ -113,7 +114,7 @@ export class FakeAws {
 		if (url === `https://sts.${this.settings.region}.amazonaws.com/`) return this.sts(headers, body, init.credentials);
 		if (url === `https://secretsmanager.${this.settings.region}.amazonaws.com/`) return this.secretsManager(headers, body, init.credentials);
 		return new Response("", { status: 404 });
-	};
+	});
 
 	/** Credentials of `sub` stop working now, as at the end of their 15 minutes. */
 	expireAll(): void {

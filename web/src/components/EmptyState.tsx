@@ -32,7 +32,7 @@ function SignInFirst({ auth }: Readonly<{ auth: AuthState }>) {
 				{!blocked && <p>{signInHint(auth)}</p>}
 				{!blocked && (
 					<div className="empty-actions">
-						<button className="btn primary" onClick={() => void requestSignIn()} disabled={leaving} autoFocus>
+						<button className="btn primary" onClick={() => void requestSignIn()} disabled={leaving} autoFocus /* NOSONAR: signing in is the only thing the signed-out page offers */>
 							{leaving ? <LoaderCircle size={14} className="spin" /> : <LogIn size={14} />} {leaving ? "Opening sign-in…" : "Sign in"}
 						</button>
 					</div>
