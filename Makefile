@@ -27,7 +27,7 @@ test-openssh:
 # (official images pinned by version and digest in the test, from IMAGE_MIRROR), removed afterwards. Needs Docker.
 IMAGE_MIRROR ?= docker.io
 test-wag-issuers:
-	SHELLSETU_REAL_ISSUERS=1 IMAGE_MIRROR=$(IMAGE_MIRROR) go test -count=1 -run 'TestRealWAGIssuers|TestRealIDJAGIssuers|TestTheGUIDEsIssuerRecipes|TestTheGUIDEsRecipesForPeopleViaClients' -v ./internal/http/
+	SHELLSETU_REAL_ISSUERS=1 IMAGE_MIRROR=$(IMAGE_MIRROR) go test -count=1 -run 'TestRealWAGIssuers|TestRealIDJAGIssuers|TestRealGatewayIssuers|TestTheGUIDEsIssuerRecipes|TestTheGUIDEsRecipesForPeopleViaClients' -v ./internal/http/
 
 # wasmstagecheck: the Docker image's wasm stage copies only some paths (Dockerfile, and docker/Dockerfile where it exists), so the SSH client must not
 # need a package of this module outside them.

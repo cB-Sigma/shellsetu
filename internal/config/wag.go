@@ -152,9 +152,12 @@ func (l *loader) wagAsked() bool {
 	switch value := strings.ToLower(l.text(keyWAGAccess)); value {
 	case "on":
 		return true
+	case wagAccessGateway:
+		// Gateway mode (gateway.go) reads its own settings and warns about these.
+		return false
 	case "", "off":
 	default:
-		l.warn(keyWAGAccess + "=" + value + " is not on or off: WAG access is off")
+		l.warn(keyWAGAccess + "=" + value + " is not on, off or gateway: WAG access is off")
 		return false
 	}
 	if l.anySet(wagKeys) {
@@ -241,39 +244,44 @@ func (l *loader) wagTokenRequests(problems *problemList) int {
 // relaySigningKey reads RELAY_SIGNING_KEY: file:/path to a P-256 private key only its owner may read, or a key in a
 // cloud key service (awskms:, gcpkms:, azurekv:), whose public half is read later, never at startup.
 func (l *loader) relaySigningKey(problems *problemList) RelaySigningKey {
-	spec := l.text(keyRelaySigningKey)
+	return l.signingKeyFrom(keyRelaySigningKey, problems)
+}
+
+// signingKeyFrom reads a signing key setting as RELAY_SIGNING_KEY is read.
+func (l *loader) signingKeyFrom(setting string, problems *problemList) RelaySigningKey {
+	spec := l.text(setting)
 	if spec == "" {
-		problems.add("%s is not set (file:/path, awskms:<key ARN>, gcpkms:<key version> or azurekv:<key URL>)", keyRelaySigningKey)
+		problems.add("%s is not set (file:/path, awskms:<key ARN>, gcpkms:<key version> or azurekv:<key URL>)", setting)
 		return RelaySigningKey{}
 	}
 	source, reference, _ := strings.Cut(spec, ":")
 	if problem := keyReferenceProblem(source, reference); problem != "" {
-		problems.add(keyRelaySigningKey+"=%q %s", spec, problem)
+		problems.add(setting+"=%q %s", spec, problem)
 		return RelaySigningKey{}
 	}
 	key := RelaySigningKey{Source: source, Ref: reference}
 	if source == KeySourceFile {
-		key.Private = readSigningKey(reference, problems)
+		key.Private = readSigningKey(setting, reference, problems)
 	}
 	return key
 }
 
 // readSigningKey reads a P-256 private key (PEM: EC, PKCS #8, or OpenSSH) from a file only its owner may read.
-func readSigningKey(path string, problems *problemList) *SigningKey {
+func readSigningKey(setting, path string, problems *problemList) *SigningKey {
 	contents, problem := readPrivateFile(path)
 	if problem != "" {
-		problems.add("%s %s", keyRelaySigningKey, problem)
+		problems.add("%s %s", setting, problem)
 		return nil
 	}
 	defer clear(contents)
 	raw, err := ssh.ParseRawPrivateKey(contents)
 	if err != nil {
-		problems.add("%s=file:%s is not an unencrypted private key", keyRelaySigningKey, path)
+		problems.add("%s=file:%s is not an unencrypted private key", setting, path)
 		return nil
 	}
 	key, ok := raw.(*ecdsa.PrivateKey)
 	if !ok || key.Curve != elliptic.P256() {
-		problems.add("%s=file:%s is not a P-256 (ES256) key", keyRelaySigningKey, path)
+		problems.add("%s=file:%s is not a P-256 (ES256) key", setting, path)
 		return nil
 	}
 	return &SigningKey{key: key}

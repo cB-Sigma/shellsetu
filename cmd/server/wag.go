@@ -11,6 +11,13 @@ import (
 	httpapi "github.com/cb-sigma/shellsetu/internal/http"
 )
 
+// The log's message and keys for the certificate paths of agents (docs/LOGS.md).
+const (
+	logAgentsPath = "agents' certificates are signed on an agents' path"
+	logIssuer     = "issuer"
+	logAgents     = "agents"
+)
+
 // newWAG builds the authorization server for agents that present a Workload Authorization Grant, or nil when WAG is
 // off (config.WAG says why, in a warning) or cannot be built. It never waits: a key service's public key is read in
 // the background, and issuers' key sets when the first grant arrives.
@@ -25,7 +32,7 @@ func newWAG(ctx context.Context, logger *slog.Logger, cfg *config.WAG, people *c
 	}
 	authority.Start(ctx)
 	logger.Info("WAG access is on: agents may exchange a Workload Authorization Grant for an access token",
-		"issuer", cfg.Issuer, "token_endpoint", cfg.TokenEndpoint, "registrations", strings.Join(cfg.RegistrationNames, ","),
+		logIssuer, cfg.Issuer, "token_endpoint", cfg.TokenEndpoint, "registrations", strings.Join(cfg.RegistrationNames, ","),
 		"token_lifetime", cfg.TokenLifetime.String(), "token_requests_per_minute", cfg.TokenRequestsPerMinute, "replay", replayStore(cfg), "signing_key_source", cfg.SigningKey.Source,
 		"relay_resources", strings.Join(cfg.RelayResources, ","))
 	if authority.IDJAGOn() {
@@ -49,7 +56,15 @@ func replayStore(cfg *config.WAG) string {
 // an issuer of its own that signs its principal only, Vault's or OpenBao's agent role (WAG_VAULT_*) and step-ca with a
 // login token the relay makes, or the relay's own CA. Nothing without WAG or without certificates.
 func agentCertificates(logger *slog.Logger, cfg config.Config, authority *agentauth.Authority, access *httpapi.Access) {
-	if authority == nil || access == nil || access.Certificates == nil {
+	if authority == nil || access == nil {
+		return
+	}
+	if cfg.Gateway != nil && cfg.Gateway.SSHSign {
+		access.AgentCertificates, access.AgentCertificatesWAGOnly = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil), logger), true
+		logger.Info(logAgentsPath, logIssuer, agentauth.GatewaySSHName, logAgents, len(cfg.Gateway.Agents))
+		return
+	}
+	if access.Certificates == nil {
 		return
 	}
 	perAgent, audience := agentIssuers(logger, cfg)
@@ -58,21 +73,21 @@ func agentCertificates(logger *slog.Logger, cfg config.Config, authority *agenta
 	}
 	issuer := agentauth.NewCertificateIssuer(authority, audience, perAgent(""), perAgent)
 	access.AgentCertificates, access.AgentCertificatesWAGOnly = certs.NewService(issuer, logger), true
-	logger.Info("agents' certificates are signed on an agents' path", "issuer", issuer.Name(), "agents", len(cfg.WAG.Agents))
+	logger.Info(logAgentsPath, logIssuer, issuer.Name(), logAgents, len(relayAgents(cfg)))
 }
 
 // agentIssuers is how one agent's issuer is made, for its principal, and the audience of the relay's login tokens
 // (empty for the relay's own CA). Nil when the certificate issuer has no agents' path.
 func agentIssuers(logger *slog.Logger, cfg config.Config) (func(string) certs.Issuer, string) {
-	access, w := cfg.Access, cfg.WAG
+	access, logins := cfg.Access, agentLogins(cfg)
 	switch {
-	case (access.CertIssuer == config.IssuerVault || access.CertIssuer == config.IssuerOpenBao) && access.Vault != nil && w.Certificates != nil:
-		return agentVault(logger, access, w.Certificates), w.Certificates.IssuerAudience
-	case access.CertIssuer == config.IssuerStepCA && access.StepCA != nil && w.Certificates != nil:
+	case (access.CertIssuer == config.IssuerVault || access.CertIssuer == config.IssuerOpenBao) && access.Vault != nil && logins != nil:
+		return agentVault(logger, access, logins), logins.IssuerAudience
+	case access.CertIssuer == config.IssuerStepCA && access.StepCA != nil && logins != nil:
 		step := access.StepCA
 		return func(principal string) certs.Issuer {
-			return certs.NewStepCA(certs.StepCAOptions{URL: step.URL, Provisioner: w.Certificates.IssuerAudience, RootFingerprint: step.RootFingerprint, Principals: principals(principal)})
-		}, w.Certificates.IssuerAudience
+			return certs.NewStepCA(certs.StepCAOptions{URL: step.URL, Provisioner: logins.IssuerAudience, RootFingerprint: step.RootFingerprint, Principals: principals(principal)})
+		}, logins.IssuerAudience
 	case access.CertIssuer == config.IssuerLocal && access.LocalCA != nil:
 		return agentLocal(logger, access.LocalCA), ""
 	}
@@ -117,4 +132,52 @@ func principals(principal string) []string {
 		return nil
 	}
 	return []string{principal}
+}
+
+// agentLogins are the agents' login settings at Vault, OpenBao or step-ca: WAG's, or gateway mode's; nil for none.
+func agentLogins(cfg config.Config) *config.WAGCertificates {
+	switch {
+	case cfg.WAG != nil:
+		return cfg.WAG.Certificates
+	case cfg.Gateway != nil:
+		return cfg.Gateway.AgentCertificates
+	}
+	return nil
+}
+
+// personLogins are people via clients' login settings: ID-JAG's, or gateway mode's; nil for none.
+func personLogins(cfg config.Config) *config.WAGCertificates {
+	switch {
+	case cfg.IDJAG != nil:
+		return cfg.IDJAG.Certificates
+	case cfg.Gateway != nil:
+		return cfg.Gateway.PersonCertificates
+	}
+	return nil
+}
+
+// relayAgents are the relay's agents: WAG's, or gateway mode's.
+func relayAgents(cfg config.Config) []config.WAGAgent {
+	switch {
+	case cfg.WAG != nil:
+		return cfg.WAG.Agents
+	case cfg.Gateway != nil:
+		return cfg.Gateway.Agents
+	}
+	return nil
+}
+
+// newGateway builds gateway mode's authority (WAG through wag-gateway), or nil when it cannot be built. It never
+// waits: the gateway's keys are read in the background, and again when a token names a key not held.
+func newGateway(ctx context.Context, logger *slog.Logger, cfg *config.WAGGateway) *agentauth.Authority {
+	authority, err := agentauth.NewGateway(cfg, nil, agentauth.Options{Logger: logger})
+	if err != nil {
+		logger.Warn("WAG through the gateway is off: it cannot be built", "cause", err.Error())
+		return nil
+	}
+	authority.Start(ctx)
+	logger.Info("WAG through the gateway is on: the relay takes the gateway's access tokens and issues none",
+		"gateway_issuer", cfg.Issuer, "jwks_url", cfg.JWKSURL, "audiences", strings.Join(cfg.Audiences, ","), logAgents, len(cfg.Agents),
+		"people", len(cfg.People), "login_key_source", cfg.LoginKey.Source, "ssh_sign", cfg.SSHSign)
+	return authority
 }

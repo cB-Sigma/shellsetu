@@ -90,6 +90,9 @@ func run(ctx context.Context, environ []string, out io.Writer, onListen func(net
 	deps.TrustedProxies = cfg.Access.TrustedProxies
 	agentPolicy(logger, cfg, deps.Access)
 	deps.WAG = newWAG(ctx, logger, cfg.WAG, cfg.IDJAG)
+	if cfg.Gateway != nil {
+		deps.WAG = newGateway(ctx, logger, cfg.Gateway)
+	}
 	agentCertificates(logger, cfg, deps.WAG, deps.Access)
 	clientCertificates(logger, cfg, deps.WAG, deps.Access)
 	if cfg.Personal.Mode == config.PersonalRestricted {

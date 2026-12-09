@@ -33,9 +33,12 @@ import (
 // argServer is the tools' argument that names a server; toolRun and argCommand are the tool that runs a command and
 // its argument.
 const (
-	argServer  = "server"
-	toolRun    = "run_command"
-	argCommand = "command"
+	// formGrantType and tokenPath are the token request's grant type parameter and the relay's token endpoint.
+	formGrantType = "grant_type"
+	tokenPath     = "/api/v1/oauth/token"
+	argServer     = "server"
+	toolRun       = "run_command"
+	argCommand    = "command"
 )
 
 type options struct {
@@ -43,6 +46,8 @@ type options struct {
 	// person, when set, runs the ID-JAG checks instead: as ada via each client (basicClient with basicSecret,
 	// keyClient with a client assertion), on the server person.
 	person, basicClient, basicSecret, keyClient string
+	// gateway, when set, runs the gateway mode checks instead: tokens from this minter of a stand-in wag-gateway.
+	gateway string
 }
 
 func main() {
@@ -65,6 +70,7 @@ func main() {
 	flag.StringVar(&o.basicClient, "basic-client", "", "ID-JAG: the client_secret_basic client")
 	flag.StringVar(&o.basicSecret, "basic-secret", "", "ID-JAG: its secret (the suite's own, nothing real)")
 	flag.StringVar(&o.keyClient, "key-client", "", "ID-JAG: the private_key_jwt client")
+	flag.StringVar(&o.gateway, "gateway", "", "gateway mode: where the stand-in wag-gateway's tokens are minted")
 	flag.Parse()
 	if err := trust(o.ca); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -81,9 +87,12 @@ func main() {
 		}
 		fmt.Printf("PASS\t%s\t%s\n", name, detail)
 	}
-	if o.person != "" {
+	switch {
+	case o.gateway != "":
+		runGateway(ctx, o, report)
+	case o.person != "":
 		runPerson(ctx, o, report)
-	} else {
+	default:
 		run(ctx, o, report)
 	}
 	if failed {
@@ -194,8 +203,8 @@ func accessToken(o options, resource string) (string, error) {
 	}
 	grant, _ := io.ReadAll(response.Body)
 	response.Body.Close()
-	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {string(grant)}, "resource": {resource}}
-	response, err = http.PostForm(strings.TrimSuffix(o.relay, "/")+"/api/v1/oauth/token", form)
+	form := url.Values{formGrantType: {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {string(grant)}, "resource": {resource}}
+	response, err = http.PostForm(strings.TrimSuffix(o.relay, "/")+tokenPath, form)
 	if err != nil {
 		return "", err
 	}
@@ -343,7 +352,7 @@ func exchangeIDJAG(o options, client, secret string, withAssertion bool) (int, s
 	if err != nil {
 		return 0, "", "", err
 	}
-	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {grant}, "resource": {o.resource}}
+	form := url.Values{formGrantType: {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {grant}, "resource": {o.resource}}
 	if withAssertion {
 		assertion, err := minted(o.mint + "?assertion=1")
 		if err != nil {
@@ -353,7 +362,7 @@ func exchangeIDJAG(o options, client, secret string, withAssertion bool) (int, s
 		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
 		form.Set("client_assertion", assertion)
 	}
-	req, _ := http.NewRequest(http.MethodPost, strings.TrimSuffix(o.relay, "/")+"/api/v1/oauth/token", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequest(http.MethodPost, strings.TrimSuffix(o.relay, "/")+tokenPath, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if secret != "" {
 		req.SetBasicAuth(url.QueryEscape(client), url.QueryEscape(secret))
@@ -382,4 +391,34 @@ func minted(address string) (string, error) {
 		return "", fmt.Errorf("the minter answered %d: %s", response.StatusCode, body)
 	}
 	return string(body), nil
+}
+
+// runGateway makes the gateway mode checks: the relay has no token endpoint; the gateway's agent uses the tools on
+// its mapped server only; a person via a client runs a command on their server.
+func runGateway(ctx context.Context, o options, report func(string, error, string)) {
+	response, err := http.PostForm(strings.TrimSuffix(o.relay, "/")+tokenPath, url.Values{formGrantType: {"x"}})
+	if err == nil {
+		response.Body.Close()
+		if response.StatusCode != http.StatusNotFound {
+			err = fmt.Errorf("the relay answered %d", response.StatusCode)
+		}
+	}
+	report("gateway: the relay has no token endpoint", err, "")
+	agent, err := minted(o.gateway + "/agent?resource=" + url.QueryEscape(o.resource))
+	if err != nil {
+		report("gateway: an agent's token", err, "")
+		return
+	}
+	session, err := connect(ctx, o.resource, agent)
+	if err != nil {
+		report("gateway: an MCP session with the gateway agent's token", err, "")
+		return
+	}
+	agentChecks(ctx, o, session, func(name string, err error, detail string) { report("gateway: "+name, err, detail) })
+	session.Close()
+	person, err := minted(o.gateway + "/person?client=e2e-gateway-app&resource=" + url.QueryEscape(o.resource))
+	if err == nil {
+		err = personRuns(ctx, o, person)
+	}
+	report("gateway: a person via a client runs a command on their server", err, "")
 }

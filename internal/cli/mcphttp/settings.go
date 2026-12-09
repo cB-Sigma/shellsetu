@@ -35,6 +35,9 @@ type Settings struct {
 	// AuthorizationServer is the issuer of the tokens (--authorization-server): the relay's issuer identifier,
 	// https://PUBLIC_HOST. Empty: the relay's own origin.
 	AuthorizationServer string
+	// Gateway takes a wag-gateway's tokens (--gateway): AuthorizationServer is then the gateway's issuer identifier,
+	// required, whose RFC 8414 metadata names its keys; the relay runs in gateway mode.
+	Gateway bool
 	// ResourceName names the service in its metadata (--name).
 	ResourceName string
 	// Listen is the address to listen on (--http).
@@ -99,7 +102,7 @@ func (s Settings) WithDefaults() Settings {
 	if relay, err := relayclient.ParseServer(s.Relay); err == nil {
 		s.Relay = relayclient.Origin(relay)
 	}
-	if s.AuthorizationServer == "" {
+	if s.AuthorizationServer == "" && !s.Gateway {
 		s.AuthorizationServer = s.Relay
 	}
 	return s
@@ -113,8 +116,8 @@ func (s Settings) Check() error {
 	if err := checkResource(s.Resource); err != nil {
 		return err
 	}
-	if issuer, err := url.Parse(s.AuthorizationServer); err != nil || !secureOrLoopback(issuer) || issuer.Path != "" || issuer.RawQuery != "" {
-		return errors.New("--authorization-server must be the relay's issuer identifier, https://<PUBLIC_HOST>")
+	if err := s.checkAuthorizationServer(); err != nil {
+		return err
 	}
 	if err := s.checkListen(); err != nil {
 		return err
@@ -206,3 +209,17 @@ const (
 	wellKnown         = "/.well-known"
 	wellKnownMetadata = wellKnown + "/oauth-protected-resource"
 )
+
+// checkAuthorizationServer: the relay's issuer identifier, https://<PUBLIC_HOST>; with --gateway the gateway's, which
+// may have a path; https either way (http only on loopback), no query or fragment.
+func (s Settings) checkAuthorizationServer() error {
+	issuer, err := url.Parse(s.AuthorizationServer)
+	usable := err == nil && s.AuthorizationServer != "" && secureOrLoopback(issuer) && issuer.RawQuery == "" && issuer.Fragment == "" && issuer.User == nil
+	switch {
+	case s.Gateway && !usable:
+		return errors.New("--gateway needs --authorization-server: the gateway's issuer identifier, an https URL")
+	case !s.Gateway && (!usable || issuer.Path != ""):
+		return errors.New("--authorization-server must be the relay's issuer identifier, https://<PUBLIC_HOST>")
+	}
+	return nil
+}

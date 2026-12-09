@@ -92,7 +92,7 @@ func TestWAGIsOffUnlessAskedFor(t *testing.T) {
 	if w, warnings := wagWarning(cliEnv(map[string]string{keyWAGConfig: "/x.json"})); w != nil || !strings.Contains(warnings, "WAG_ACCESS is not on") {
 		t.Errorf("WAG_CONFIG without WAG_ACCESS: %+v, %q", w, warnings)
 	}
-	if w, warnings := wagWarning(cliEnv(map[string]string{keyWAGAccess: "yes"})); w != nil || !strings.Contains(warnings, "is not on or off") {
+	if w, warnings := wagWarning(cliEnv(map[string]string{keyWAGAccess: "yes"})); w != nil || !strings.Contains(warnings, "is not on, off or gateway") {
 		t.Errorf("WAG_ACCESS=yes: %+v, %q", w, warnings)
 	}
 }

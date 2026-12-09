@@ -19,7 +19,7 @@ var mcpServeEnv = map[string]string{
 	"tls-cert": "SHELLSETU_MCP_TLS_CERT", "tls-key": "SHELLSETU_MCP_TLS_KEY", "behind-tls": "SHELLSETU_MCP_BEHIND_TLS",
 	"max-sessions": "SHELLSETU_MCP_MAX_SESSIONS", "max-sessions-per-agent": "SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT",
 	"max-concurrent-calls": "SHELLSETU_MCP_MAX_CONCURRENT_CALLS", "max-body": "SHELLSETU_MCP_MAX_BODY", "idle-timeout": "SHELLSETU_MCP_IDLE_TIMEOUT", "session-timeout": "SHELLSETU_MCP_SESSION_TIMEOUT",
-	"read-only": "SHELLSETU_MCP_READ_ONLY", "known-hosts": "SHELLSETU_MCP_KNOWN_HOSTS", "accept-new-host-keys": "SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS",
+	"read-only": "SHELLSETU_MCP_READ_ONLY", "gateway": "SHELLSETU_MCP_GATEWAY", "known-hosts": "SHELLSETU_MCP_KNOWN_HOSTS", "accept-new-host-keys": "SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS",
 }
 
 // runMCPServe is `shellsetu mcp serve --http <addr>`: the remote MCP service for the relay's own agents (WAG), a
@@ -31,6 +31,7 @@ func runMCPServe(ctx context.Context, args []string, errOut io.Writer) error {
 	flags.StringVar(&s.Relay, "relay", "", "the relay, as this service reaches it (default: SHELLSETU_SERVER)")
 	flags.StringVar(&s.Resource, "resource", "", "this service's canonical URL, e.g. https://mcp.example.com/mcp: one of a registration's resources at the relay")
 	flags.StringVar(&s.AuthorizationServer, "authorization-server", "", "the relay's issuer identifier, https://<PUBLIC_HOST> (default: the relay's origin)")
+	flags.BoolVar(&s.Gateway, "gateway", false, "take a wag-gateway's tokens (the relay in gateway mode): --authorization-server is the gateway's issuer")
 	flags.StringVar(&s.ResourceName, "name", "", "the service's name in its metadata (default: ShellSetu)")
 	flags.StringVar(&s.TLSCert, "tls-cert", "", "serve TLS with this certificate (PEM) ...")
 	flags.StringVar(&s.TLSKey, "tls-key", "", "... and this key")

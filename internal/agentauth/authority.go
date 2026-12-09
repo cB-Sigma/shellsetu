@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	wagconfig "github.com/cB-Sigma/oauth-wag/go/config"
@@ -78,6 +79,10 @@ type Authority struct {
 	now            func() time.Time
 	// persons is the ID-JAG part (IDJAG_CONFIG); nil when off.
 	persons *persons
+	// gateway, in gateway mode, verifies the wag-gateway's tokens (gateway.go); nil otherwise. loginKeyRefused is set
+	// once the gateway was seen publishing the login key.
+	gateway         *gateway
+	loginKeyRefused atomic.Bool
 }
 
 // Options are what New needs besides the configuration.
@@ -177,10 +182,17 @@ func (a *Authority) Start(ctx context.Context) {
 	if a.service != nil {
 		go a.service.start(ctx, keyRetry)
 	}
+	if a.gateway != nil {
+		go a.gateway.keys.prefetch()
+	}
 }
 
-// Ready reports whether the signing key's public half is known (always, for a file key).
+// Ready reports whether the signing key's public half is known (always, for a file key); never without a key, or
+// with a login key the gateway publishes.
 func (a *Authority) Ready() bool {
+	if a.signer == nil || a.loginKeyRefused.Load() {
+		return false
+	}
 	_, _, ok := a.signer.public()
 	return ok
 }
@@ -201,6 +213,10 @@ type Token struct {
 // Exchange checks the grant for resource (and scope, when asked) and issues an access token. A refusal is a
 // *wag.Error whose Code is the OAuth error and whose Description may be shown to the caller.
 func (a *Authority) Exchange(ctx context.Context, assertion, resource string, scope *string) (Token, error) {
+	if a.gateway != nil {
+		// No token endpoint in gateway mode (it is not routed); never a token, whatever calls.
+		return Token{}, &wag.Error{Code: wag.CodeInvalidGrant, Reason: wag.ReasonInternal, Description: "this relay issues no access tokens: its gateway does"}
+	}
 	if !a.Ready() {
 		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the authorization server's signing key is not ready", Err: errKeyNotReady}
 	}
@@ -283,10 +299,14 @@ func (a *Authority) issue(ctx context.Context, grant *wag.Grant, name, resource 
 
 // sign writes claims as an ES256 JWT of type typ under the relay's key.
 func (a *Authority) sign(ctx context.Context, typ string, claims map[string]any) (string, error) {
-	_, kid, ok := a.signer.public()
-	if !ok {
+	if a.gateway != nil && a.signer != nil {
+		// Checked again against the keys held now: a key service's key is known only once it has answered.
+		a.loginKeyClash(a.gateway.keys.current())
+	}
+	if !a.Ready() {
 		return "", errKeyNotReady
 	}
+	_, kid, _ := a.signer.public()
 	header, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": typ, "kid": kid})
 	payload, err := json.Marshal(claims)
 	if err != nil {
@@ -302,10 +322,10 @@ func (a *Authority) sign(ctx context.Context, typ string, claims map[string]any)
 
 // JWKS is the relay's public key set; ok is false until the key is known.
 func (a *Authority) JWKS() (map[string]any, bool) {
-	key, kid, ok := a.signer.public()
-	if !ok {
+	if !a.Ready() {
 		return nil, false
 	}
+	key, kid, _ := a.signer.public()
 	return map[string]any{"keys": []map[string]string{jwk(key, kid)}}, true
 }
 
