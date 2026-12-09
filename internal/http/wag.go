@@ -48,10 +48,15 @@ type tokenResponse struct {
 
 // register adds the routes to mux.
 func (e *wagEndpoints) register(mux *http.ServeMux) {
-	mux.HandleFunc(post+config.WAGTokenPath, e.token)
-	mux.HandleFunc(methodGet+agentauth.MetadataPath, e.metadata)
 	mux.HandleFunc(methodGet+agentauth.JWKSPath, e.jwks)
 	mux.HandleFunc(methodGet+agentauth.OpenIDConfigurationPath, e.openIDConfiguration)
+	if e.authority.Gateway() {
+		// Gateway mode: the gateway is the authorization server. The relay has no token endpoint and no metadata of its
+		// own; its key set and discovery document are its login key's, for the certificate issuers.
+		return
+	}
+	mux.HandleFunc(post+config.WAGTokenPath, e.token)
+	mux.HandleFunc(methodGet+agentauth.MetadataPath, e.metadata)
 }
 
 // token exchanges a Workload Authorization Grant for an access token (RFC 7523 JWT bearer, no client

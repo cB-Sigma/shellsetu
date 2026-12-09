@@ -80,6 +80,12 @@ Managed Agents or Claude Tag. See [AI agents with WAG](../terminal-and-agents/wa
 | `IDJAG_CONFIG` | unset | JSON file (owner and group only): ID-JAG's `verifier`, `registrations` (identity providers), `clients` (`private_key_jwt` or `client_secret_basic` with an Argon2id `secret_hash` from `shellsetu hash-secret`, at most 64 MiB, 4 passes and 4 lanes; at most 4 checks at once (fewer with fewer CPUs), beyond that 503; `single_use` cannot be turned off), `links` (provider user to person), optional `cimd`. Needs WAG; a problem turns ID-JAG off, never WAG |
 | `IDJAG_ISSUER_AUDIENCE` | unset | the audience of the relay's login tokens for people via clients' certificates; required with Vault, OpenBao or step-ca |
 | `IDJAG_VAULT_JWT_MOUNT`, `IDJAG_VAULT_JWT_ROLE`, `IDJAG_VAULT_SSH_SIGN_PATH` | unset | the JWT mount, role and SSH sign path for people via clients, neither the people's nor the agents'; required with Vault or OpenBao |
+| `WAG_ACCESS=gateway` | | gateway mode: take a wag-gateway's access tokens, mint none; never with `WAG_CONFIG`, `IDJAG_CONFIG` or `RELAY_SIGNING_KEY` |
+| `WAG_GATEWAY_ISSUER`, `WAG_GATEWAY_JWKS_URL` | unset | the gateway's issuer identifier and key set, https |
+| `WAG_GATEWAY_AUDIENCE` | unset | the resources (the MCP service's) whose gateway tokens the relay takes, comma-separated |
+| `WAG_GATEWAY_CONFIG` | unset | JSON file: `agents` (as in `WAG_CONFIG`) and `people` (gateway `user` to `relay_user`) |
+| `WAG_GATEWAY_LOGIN_KEY` | unset | **secret** (a file) or a key service: signs only the relay's login tokens for Vault, OpenBao or step-ca; never a key the gateway publishes |
+| `WAG_GATEWAY_SSH_SIGN` | `off` | `on`: the gateway signs certificates, within the relay's mapping |
 
 ## Certificates
 

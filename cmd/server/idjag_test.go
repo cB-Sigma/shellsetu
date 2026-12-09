@@ -34,3 +34,14 @@ func TestTheCertificatePathForPeopleViaClientsFollowsThePersonPolicy(t *testing.
 		t.Errorf("step-ca without IDJAG_ISSUER_AUDIENCE: %v", issuer)
 	}
 }
+
+func TestGatewayModeUsesItsOwnLoginSettings(t *testing.T) {
+	agents, people := &config.WAGCertificates{IssuerAudience: "a"}, &config.WAGCertificates{IssuerAudience: "p"}
+	cfg := config.Config{Gateway: &config.WAGGateway{AgentCertificates: agents, PersonCertificates: people, Agents: []config.WAGAgent{{Name: "deploy"}}}}
+	if agentLogins(cfg) != agents || personLogins(cfg) != people || len(relayAgents(cfg)) != 1 {
+		t.Error("gateway mode's settings are not used")
+	}
+	if agentLogins(config.Config{}) != nil || personLogins(config.Config{}) != nil || relayAgents(config.Config{}) != nil {
+		t.Error("settings without WAG or the gateway")
+	}
+}

@@ -14,7 +14,16 @@ import (
 // person policy, on a role or provisioner of its own with Vault, OpenBao or step-ca (IDJAG_*), or the relay's own CA.
 // Never the agents' path. Nothing without ID-JAG or without certificates.
 func clientCertificates(logger *slog.Logger, cfg config.Config, authority *agentauth.Authority, access *httpapi.Access) {
-	if !authority.IDJAGOn() || access == nil || access.Certificates == nil {
+	if !authority.PeopleViaClients() || access == nil {
+		return
+	}
+	if cfg.Gateway != nil && cfg.Gateway.SSHSign {
+		access.ClientCertificates = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil), logger)
+		logger.Info("certificates of people acting through a client are signed on a path of their own", "issuer", agentauth.GatewaySSHName,
+			"principals", "", "audience", "")
+		return
+	}
+	if access.Certificates == nil {
 		return
 	}
 	issuer, audience, principals := clientIssuer(logger, cfg)
@@ -30,7 +39,7 @@ func clientCertificates(logger *slog.Logger, cfg config.Config, authority *agent
 // name (both empty for the relay's own CA). Nil when the certificate issuer has no such path, with a warning when
 // a setting is missing.
 func clientIssuer(logger *slog.Logger, cfg config.Config) (certs.Issuer, string, []string) {
-	access, logins := cfg.Access, cfg.IDJAG.Certificates
+	access, logins := cfg.Access, personLogins(cfg)
 	switch {
 	case access.CertIssuer == config.IssuerLocal && access.LocalCA != nil:
 		return clientLocal(logger, access.LocalCA), "", nil

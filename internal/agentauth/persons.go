@@ -446,6 +446,10 @@ type PersonViaClient struct {
 // person-via-client tokens: an access token of the relay's (typ at+jwt, iss the relay) with act. An identity
 // provider's token with act (RFC 8693 token exchange) is none: it goes on to the person's sign-in.
 func (a *Authority) ActsForPerson(token string) bool {
+	if a.gateway != nil {
+		_, act := a.gateway.looks(token)
+		return act
+	}
 	if !a.IsAccessToken(token) {
 		return false
 	}
@@ -459,6 +463,9 @@ func (a *Authority) ActsForPerson(token string) bool {
 // VerifyPersonToken checks a person-via-client access token: as VerifyAccessToken does an agent's, for a resource that
 // fronts the relay and that IDJAG_CONFIG's verifier lists, and with a client and a link the configuration still has.
 func (a *Authority) VerifyPersonToken(token string) (PersonViaClient, error) {
+	if a.gateway != nil {
+		return a.gatewayPerson(token)
+	}
 	p := a.persons
 	if p == nil {
 		return PersonViaClient{}, ErrNotAnAccessToken

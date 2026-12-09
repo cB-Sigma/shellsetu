@@ -111,11 +111,6 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	service := r.access.Certificates
-	if service == nil {
-		respond.Refusal(w, http.StatusNotFound, codeCertificatesOff, "this service does not sign certificates")
-		return
-	}
 	asked, ok := publicKeyFrom(w, req)
 	if !ok {
 		return
@@ -124,7 +119,13 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	if service, ok = r.certificateService(w, who, kind); !ok {
+	service, ok := r.certificateService(w, who, kind)
+	if !ok {
+		return
+	}
+	if service == nil {
+		// An agent's and a person via a client's paths say so themselves (agents.go, viaclient.go).
+		respond.Refusal(w, http.StatusNotFound, codeCertificatesOff, "this service does not sign certificates")
 		return
 	}
 	// With the mesh check on, only for a person signed in on a device of theirs that the mesh knows.
@@ -381,7 +382,8 @@ func (r *Relay) certificateRequest(w http.ResponseWriter, req *http.Request, who
 		r.agentRefusal(w, who, http.StatusForbidden, codeAgentNotAllowed, "this agent is no longer one of this service's agents")
 		return certs.Request{}, false
 	}
-	return certs.Request{PublicKey: asked.key, User: who.Email, TokenExpires: claims.Expires, Agent: agent}, true
+	// The token goes along for the gateway's signing (WAG_GATEWAY_SSH_SIGN); the agents' own path never passes it on.
+	return certs.Request{IDToken: bearerOf(req), PublicKey: asked.key, User: who.Email, TokenExpires: claims.Expires, Agent: agent}, true
 }
 
 // relayAgentFields are the "certificate issued" line's fields for an agent of the relay's: which, and what its grant

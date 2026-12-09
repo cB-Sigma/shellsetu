@@ -2,15 +2,11 @@ package mcphttp
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"strings"
 	"sync"
@@ -55,12 +51,14 @@ var errKeysUnavailable = errors.New("the relay's keys cannot be read now")
 // cannot be read.
 type keySet struct {
 	relay, issuer string
-	client        *http.Client
-	now           func() time.Time
-	logger        func(error)
+	// gateway: the keys are a wag-gateway's (--gateway), found through its RFC 8414 metadata at the issuer.
+	gateway bool
+	client  *http.Client
+	now     func() time.Time
+	logger  func(error)
 
 	mu       sync.Mutex
-	keys     map[string]*ecdsa.PublicKey
+	keys     map[string]publicKey
 	fetched  time.Time
 	failed   time.Time
 	inflight chan struct{}
@@ -75,7 +73,7 @@ const (
 
 // key is the key called kid: held, or fetched (once, for every caller waiting) when it is not held or the keys are
 // old. errToken when the relay has no such key; errKeysUnavailable when the relay cannot be asked.
-func (k *keySet) key(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
+func (k *keySet) key(ctx context.Context, kid string) (publicKey, error) {
 	for {
 		key, wait, err := k.decide(kid)
 		if wait == nil {
@@ -84,36 +82,36 @@ func (k *keySet) key(ctx context.Context, kid string) (*ecdsa.PublicKey, error) 
 		select {
 		case <-wait:
 		case <-ctx.Done():
-			return nil, errKeysUnavailable
+			return publicKey{}, errKeysUnavailable
 		}
 	}
 }
 
 // decide answers from what is held, or starts a fetch (or joins the one running) and says what to wait for.
-func (k *keySet) decide(kid string) (*ecdsa.PublicKey, chan struct{}, error) {
+func (k *keySet) decide(kid string) (publicKey, chan struct{}, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	now := k.now()
-	held := k.keys[kid]
+	held, ok := k.keys[kid]
 	fresh := !k.fetched.IsZero() && now.Sub(k.fetched) < keyMaxAge
 	switch {
-	case held != nil && fresh:
+	case ok && fresh:
 		return held, nil, nil
 	case k.inflight != nil:
-		return nil, k.inflight, nil
+		return publicKey{}, k.inflight, nil
 	case !k.failed.IsZero() && now.Sub(k.failed) < failureBackoff:
-		return held, nil, unavailableUnless(held)
+		return held, nil, unavailableUnless(ok)
 	case fresh && now.Sub(k.fetched) < keyRefreshEvery:
-		return nil, nil, errToken
+		return publicKey{}, nil, errToken
 	}
 	k.inflight = make(chan struct{})
 	go k.refresh(k.inflight)
-	return nil, k.inflight, nil
+	return publicKey{}, k.inflight, nil
 }
 
 // unavailableUnless is errKeysUnavailable, unless a key is held, which keeps working.
-func unavailableUnless(held *ecdsa.PublicKey) error {
-	if held != nil {
+func unavailableUnless(held bool) error {
+	if held {
 		return nil
 	}
 	return errKeysUnavailable
@@ -139,57 +137,58 @@ func (k *keySet) refresh(done chan struct{}) {
 	close(done)
 }
 
-// fetch reads the relay's metadata, checks that it is the issuer, and reads its ES256 keys.
-func (k *keySet) fetch(ctx context.Context) (map[string]*ecdsa.PublicKey, error) {
+// fetch reads the issuer's metadata, checks that it names the issuer, and reads its keys: the relay's ES256 keys, or
+// a gateway's ES256 and EdDSA ones (at the jwks_uri of its metadata, on the issuer's own origin).
+func (k *keySet) fetch(ctx context.Context) (map[string]publicKey, error) {
 	var metadata struct {
-		Issuer string `json:"issuer"`
+		Issuer  string `json:"issuer"`
+		JWKSURI string `json:"jwks_uri"`
 	}
-	if err := k.get(ctx, relayMetadataPath, &metadata); err != nil {
+	metadataURL, jwksURL := k.relay+relayMetadataPath, k.relay+relayJWKSPath
+	if k.gateway {
+		metadataURL = gatewayMetadataURL(k.issuer)
+	}
+	if err := k.get(ctx, metadataURL, &metadata); err != nil {
 		return nil, err
 	}
 	if metadata.Issuer != k.issuer {
-		return nil, fmt.Errorf("the relay's metadata names the issuer %q, not --authorization-server %q", metadata.Issuer, k.issuer)
+		return nil, fmt.Errorf("the metadata names the issuer %q, not --authorization-server %q", metadata.Issuer, k.issuer)
+	}
+	if k.gateway {
+		if !sameOrigin(metadata.JWKSURI, k.issuer) {
+			return nil, fmt.Errorf("the gateway's jwks_uri %q is not on its issuer's origin", metadata.JWKSURI)
+		}
+		jwksURL = metadata.JWKSURI
 	}
 	var set struct {
-		Keys []struct {
-			KeyType string `json:"kty"`
-			Curve   string `json:"crv"`
-			X       string `json:"x"`
-			Y       string `json:"y"`
-			KeyID   string `json:"kid"`
-		} `json:"keys"`
+		Keys []jsonWebKey `json:"keys"`
 	}
-	if err := k.get(ctx, relayJWKSPath, &set); err != nil {
+	if err := k.get(ctx, jwksURL, &set); err != nil {
 		return nil, err
 	}
-	keys := map[string]*ecdsa.PublicKey{}
+	keys := map[string]publicKey{}
 	for _, jwk := range set.Keys {
-		x, errX := base64.RawURLEncoding.DecodeString(jwk.X)
-		y, errY := base64.RawURLEncoding.DecodeString(jwk.Y)
-		if jwk.KeyType != "EC" || jwk.Curve != "P-256" || errX != nil || errY != nil || jwk.KeyID == "" {
-			continue
-		}
-		key := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
-		if key.Curve.IsOnCurve(key.X, key.Y) {
+		if key, ok := jwk.public(k.gateway); ok && jwk.KeyID != "" {
 			keys[jwk.KeyID] = key
 		}
 	}
 	return keys, nil
 }
 
-// get reads route of the relay as JSON into out.
-func (k *keySet) get(ctx context.Context, route string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.relay+route, http.NoBody)
+// get reads address as JSON into out.
+func (k *keySet) get(ctx context.Context, address string, out any) error {
+	route := address
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, http.NoBody)
 	if err != nil {
 		return err
 	}
 	response, err := k.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("the relay's %s cannot be read: %w", route, err)
+		return fmt.Errorf("%s cannot be read: %w", route, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("the relay's %s answered %d", route, response.StatusCode)
+		return fmt.Errorf("%s answered %d", route, response.StatusCode)
 	}
 	return json.NewDecoder(io.LimitReader(response.Body, fetchLimit)).Decode(out)
 }
@@ -246,15 +245,21 @@ func (v *verifier) verify(ctx context.Context, token string, _ *http.Request) (*
 		Type      string `json:"typ"`
 		KeyID     string `json:"kid"`
 	}
-	if len(parts) != 3 || decode(parts[0], &header) != nil || header.Algorithm != "ES256" || header.Type != accessTokenType || header.KeyID == "" {
+	if len(parts) != 3 || decode(parts[0], &header) != nil || header.Type != accessTokenType || header.KeyID == "" {
 		return nil, errToken
 	}
 	key, err := v.keys.key(ctx, header.KeyID)
 	if err != nil {
 		return nil, err
 	}
+	if !key.verifies(header.Algorithm, parts) {
+		return nil, errToken
+	}
+	if v.keys.gateway {
+		return v.gatewayInfo(token, parts[1])
+	}
 	var claims accessClaims
-	if !signedBy(key, parts) || decode(parts[1], &claims) != nil || !v.current(claims) {
+	if decode(parts[1], &claims) != nil || !v.current(claims) {
 		return nil, errToken
 	}
 	info := &auth.TokenInfo{
@@ -299,16 +304,6 @@ func personToken(claims accessClaims) bool {
 	return claims.Act != nil && claims.Agent == "" && claims.Subject != "" && !strings.HasPrefix(claims.Subject, agentPrefix) &&
 		claims.ClientID != "" && claims.Act.Subject == claims.ClientID && claims.IDJAG["client_id"] == claims.ClientID &&
 		claims.IDJAG[extraRegistration] != ""
-}
-
-// signedBy checks a JWS's ES256 signature (r and s, 32 bytes each) against key.
-func signedBy(key *ecdsa.PublicKey, parts []string) bool {
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || len(signature) != 64 {
-		return false
-	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	return ecdsa.Verify(key, digest[:], new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:]))
 }
 
 // decode decodes a JWT part into into.

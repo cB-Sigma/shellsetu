@@ -56,6 +56,13 @@ the test suite; [Troubleshooting WAG](../GUIDE.md#troubleshooting-wag) lists eve
 See [Security model](../how-it-works/security-model.md#ai-agents-with-wag) for what is trusted, what is never
 forwarded, and the limits.
 
+## Through wag-gateway
+
+Where a [wag-gateway](https://cb-sigma.github.io/wag-gateway/) is the authorization server for many services, the relay
+can take its tokens instead of minting its own (`WAG_ACCESS=gateway`, exclusive): the gateway's agents and people are
+mapped to the relay's own, with the same policy and certificate paths, and the MCP service points its clients at the
+gateway (`--gateway`). See [WAG through wag-gateway](../GUIDE.md#wag-through-wag-gateway).
+
 ## Agents acting for a person
 
 For a client that acts **for a person of yours** rather than as an agent of its own, the relay also takes ID-JAG: an

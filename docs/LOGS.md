@@ -412,6 +412,65 @@ and `VAULT_SSH_PRINCIPALS` or `STEP_CA_PRINCIPALS` names none: people acting thr
 | --- | --- | --- | --- |
 | `setting` | string | no | the setting to set |
 
+## WAG through wag-gateway
+
+In gateway mode (`WAG_ACCESS=gateway`, [WAG through wag-gateway](GUIDE.md#wag-through-wag-gateway)) the relay takes a
+wag-gateway's access tokens and issues none. The gateway's agents and people appear in the relay's other lines as
+the relay's own (`user=wag:<name>`, `user=… via_client=…`).
+
+### `WAG through the gateway is on: the relay takes the gateway's access tokens and issues none`
+
+INFO, at startup.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `gateway_issuer` | string | no | `WAG_GATEWAY_ISSUER` |
+| `jwks_url` | string | no | `WAG_GATEWAY_JWKS_URL` |
+| `audiences` | string | no | `WAG_GATEWAY_AUDIENCE`, comma-separated |
+| `agents` | integer | no | the agents `WAG_GATEWAY_CONFIG` maps |
+| `people` | integer | no | the gateway users it links to people of the relay's |
+| `login_key_source` | string | no | `WAG_GATEWAY_LOGIN_KEY`'s source (`file`, `awskms`, …); empty without one |
+| `ssh_sign` | boolean | no | `WAG_GATEWAY_SSH_SIGN`: the gateway signs the certificates |
+
+### `WAG through the gateway is off: it cannot be built`
+
+WARN, at startup. The settings passed their checks but the login key could not be used.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `cause` | string | no | why |
+
+### `gateway token refused`
+
+INFO (DEBUG for a token that is not the gateway's at all: malformed, of a key the gateway does not have, or whose
+signature fails). A token of the gateway's the relay does not take; the request is answered 401 `sign_in_required`.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `reason` | string | no | `malformed`, `key_unknown`, `keys_unavailable`, `signature_invalid`, `claims_invalid` (a claim the relay does not know, of another type, or missing), `audience_not_taken`, `expired`, `shape_unknown` (neither an agent's with a prefixed subject nor a person's via a client), `agent_not_mapped` (no entry of `agents`, or several), `person_not_linked` |
+| `detail` | string | no | what exactly |
+| `sub` | string | yes | the token's subject, when its signature held |
+| `client_id` | string | no | the token's client, when its signature held |
+
+### `the gateway's keys cannot be read`
+
+WARN. A fetch of `WAG_GATEWAY_JWKS_URL` failed. Keys the relay holds keep working; a token of a key it does not hold
+is refused, and the key set is asked for again 5 s later at the earliest.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `cause` | string | no | why |
+
+### `the gateway publishes the relay's login key: login tokens are no longer signed`
+
+ERROR. A key set fetched from the gateway holds the relay's `WAG_GATEWAY_LOGIN_KEY` (the same public key, or its key
+ID). From then on, until the relay restarts, it signs no login token and serves no key set: certificates from Vault,
+OpenBao or step-ca stop. Give the relay a login key of its own.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `kid` | string | no | the login key's ID |
+
 ## The remote MCP service
 
 `shellsetu mcp serve --http` ([The remote MCP service](GUIDE.md#the-remote-mcp-service)) writes JSON lines on standard
@@ -739,7 +798,7 @@ certificate.
 | `valid_before` | string | no | when it expires, RFC 3339 UTC |
 | `client_kind` | string | no | `browser`, `cli` or `agent`: what the client said it is (a claim, never a check; `browser` when it said nothing) |
 | `credential_kind` | string | no | *(sign-in)* `agent` when the token is the agent app's (`OIDC_AGENT_CLIENT_ID`), whatever the client said; `person` otherwise (GUIDE.md, "Agents") |
-| `issuer` | string | no | `vault`, `openbao`, `step-ca` or `local` |
+| `issuer` | string | no | `vault`, `openbao`, `step-ca`, `local`, or `wag-gateway` (`WAG_GATEWAY_SSH_SIGN`) |
 | `agent` | string | no | *(an agent of the relay's, WAG)* its name in `WAG_CONFIG`; `user` is then `wag:<name>` |
 | `registration` | string | no | *(an agent of the relay's)* the registration its grant matched |
 | `workspace` | string | no | *(an agent of the relay's)* its grant's `workspace`, when it had one |

@@ -116,6 +116,11 @@ type accessClaims struct {
 // IsAccessToken reports, without checking anything, whether token says it is one of this relay's access tokens: a
 // JWT of type at+jwt whose iss is the relay. Only such a token is given to VerifyAccessToken; any other is a person's.
 func (a *Authority) IsAccessToken(token string) bool {
+	if a.gateway != nil {
+		// In gateway mode the relay's own tokens are none: only the gateway's are access tokens.
+		ok, _ := a.gateway.looks(token)
+		return ok
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return false
@@ -136,6 +141,9 @@ func (a *Authority) IsAccessToken(token string) bool {
 // agent_id, sub, workspace, tenant), so a name given to another agent does not take the earlier one's tokens.
 // Anything else is ErrNotAnAccessToken.
 func (a *Authority) VerifyAccessToken(token string) (Agent, error) {
+	if a.gateway != nil {
+		return a.gatewayAgent(token)
+	}
 	claims, err := a.verifiedClaims(token)
 	if err != nil || claims.Act != nil || !slices.Contains(a.resources[claims.WAG[keyRegistration]], claims.Audience) {
 		return Agent{}, ErrNotAnAccessToken

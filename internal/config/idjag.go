@@ -105,7 +105,7 @@ type idjagFile struct {
 // idjag reads the ID-JAG settings for cfg, whose WAG settings are read already.
 func (l *loader) idjag(cfg Config) *IDJAG {
 	if l.text(keyIDJAGConfig) == "" {
-		if l.anySet(idjagKeys) {
+		if l.anySet(idjagKeys) && !l.gatewayAsked() {
 			l.warn("IDJAG_* settings are set but " + keyIDJAGConfig + " is not: they do nothing")
 		}
 		return nil

@@ -56,6 +56,9 @@ type Config struct {
 	WAG *WAG
 	// IDJAG is the relay's token endpoint for agents acting for a person (IDJAG_CONFIG); nil when off.
 	IDJAG *IDJAG
+	// Gateway is WAG through an external wag-gateway (WAG_ACCESS=gateway); nil when off. Exclusive: never with WAG or
+	// IDJAG.
+	Gateway *WAGGateway
 	// Keychain is where the page keeps people's keychains (KEYCHAIN_DRIVER) and when a browser keychain locks
 	// itself (KEYCHAIN_AUTOLOCK_MIN).
 	Keychain Keychain
@@ -89,6 +92,7 @@ func Load(getenv func(string) string) (Config, []string) {
 	cfg.Agents = l.agents(cfg)
 	cfg.WAG = l.wag(cfg)
 	cfg.IDJAG = l.idjag(cfg)
+	cfg.Gateway = l.gateway(cfg)
 	cfg.ClientAddressLog = l.clientAddressLog()
 	cfg.Webhook = l.webhook()
 	cfg.LogSearchURL = l.logSearchURL()

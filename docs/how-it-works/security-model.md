@@ -127,6 +127,23 @@ With `IDJAG_CONFIG` a client acts for a person of yours with an identity asserti
 What it does not cover: a client you register can act for every person a link names, within those people's own
 rights; register clients you trust, and remove a client or a link to stop it at once.
 
+## WAG through wag-gateway
+
+In gateway mode (`WAG_ACCESS=gateway`, [WAG through wag-gateway](../GUIDE.md#wag-through-wag-gateway)) the gateway is
+the authorization server and the relay issues no access token.
+
+- **Who is trusted for what.** The gateway is trusted to have checked the grant or the person's assertion and the
+  client, and to sign only tokens of its two documented shapes. The relay decides, as ever, which of its agents a
+  gateway agent is and which of its people a gateway user is, from its own `WAG_GATEWAY_CONFIG`: a gateway cannot act
+  for an agent or a person the relay has not mapped, or for anyone as `wag:…`.
+- **Strict tokens.** Only the gateway's issuer, keys (https) and the relay's audiences; every claim known; anything
+  else is refused, not guessed at.
+- **Exclusive.** No token endpoint, `WAG_CONFIG`, `IDJAG_CONFIG` or `RELAY_SIGNING_KEY` beside it. The relay's only key,
+  `WAG_GATEWAY_LOGIN_KEY`, signs one-minute login tokens for its certificate paths, and stops at once if the gateway is
+  ever seen publishing it.
+- **Certificates** keep the relay's paths and roles, or, with `WAG_GATEWAY_SSH_SIGN`, come from the gateway within the
+  relay's mapping and no longer than the token.
+
 ## What is not the relay's job
 
 - **What a person may do on a server.** That is the server account and its sudo rules. A certificate's principals

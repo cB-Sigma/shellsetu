@@ -89,7 +89,7 @@ func New(settings Settings, options Options) (*Service, error) {
 		}
 	}
 	logger := options.Logger
-	keys := &keySet{relay: settings.Relay, issuer: settings.AuthorizationServer, client: options.HTTP, now: options.Now,
+	keys := &keySet{relay: settings.Relay, issuer: settings.AuthorizationServer, gateway: settings.Gateway, client: options.HTTP, now: options.Now,
 		logger: func(err error) { logger.Warn(logKeysUnreadable, "cause", err.Error()) }}
 	return &Service{
 		settings: settings, options: options, verifier: &verifier{keys: keys, resource: settings.Resource, now: options.Now},
