@@ -456,6 +456,10 @@ stable contract for other sites, with examples for a portal button: [docs/DEEP_L
     with an address); only when that says the name does not exist is each family asked again apart, because the
     combined answer can then hide one family's SERVFAIL behind the other's NODATA. A name the hosts file gives one
     family only is that family's address, as when dialling.
+    Known limit: a non-temporary error from the resolver (REFUSED, NOTIMP, FORMERR, a lame referral) on a search-list
+    name is not strict in Go's resolver, and a later NXDOMAIN for the bare name replaces it; such a name then counts as
+    not found. Dialling it fails at that moment too. Keep the relay's resolvers answering for the known servers' names,
+    or list known servers by IP address.
     Without sign-in the page's probe, which is not counted toward the limit, resolves no name; the WebSocket does. A server the access service did not list for this person is not known to the relay: the access
     service's session report carries the port dialled, and the service must refuse it there
     ([docs/ACCESS_SERVICE.md](ACCESS_SERVICE.md), 1.6.0).
