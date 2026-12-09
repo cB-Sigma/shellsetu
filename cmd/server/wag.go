@@ -71,7 +71,7 @@ func agentIssuers(logger *slog.Logger, cfg config.Config) (func(string) certs.Is
 	case access.CertIssuer == config.IssuerStepCA && access.StepCA != nil && w.Certificates != nil:
 		step := access.StepCA
 		return func(principal string) certs.Issuer {
-			return certs.NewStepCA(certs.StepCAOptions{URL: step.URL, Provisioner: step.Provisioner, RootFingerprint: step.RootFingerprint, Principals: principals(principal)})
+			return certs.NewStepCA(certs.StepCAOptions{URL: step.URL, Provisioner: w.Certificates.IssuerAudience, RootFingerprint: step.RootFingerprint, Principals: principals(principal)})
 		}, w.Certificates.IssuerAudience
 	case access.CertIssuer == config.IssuerLocal && access.LocalCA != nil:
 		return agentLocal(logger, access.LocalCA), ""

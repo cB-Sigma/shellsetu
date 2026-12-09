@@ -34,9 +34,28 @@ func TestOnlyArgon2idWithinTheBoundsIsRead(t *testing.T) {
 		"no hash":         good[:strings.LastIndex(good, "$")],
 		"another version": strings.Replace(good, "v=19", "v=16", 1),
 		"empty":           "",
+		"over 64 MiB":     strings.Replace(good, "m=19456", "m=65537", 1),
+		"five passes":     strings.Replace(good, "t=2", "t=5", 1),
+		"five lanes":      strings.Replace(good, "p=1", "p=5", 1),
 	} {
 		if _, err := Parse(phc); err == nil {
 			t.Errorf("%s was read", name)
 		}
+	}
+}
+
+func TestTheCostliestAcceptedHashIsRead(t *testing.T) {
+	good, _ := Hash(strings.Repeat("s", MinSecretLength))
+	costly := strings.Replace(strings.Replace(strings.Replace(good, "m=19456", "m=65536", 1), "t=2", "t=4", 1), "p=1", "p=4", 1)
+	h, err := Parse(costly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeholder := Placeholder(nil, h)
+	if placeholder.memory != 65536 || placeholder.time != 4 || placeholder.threads != 4 || placeholder.Matches(strings.Repeat("s", MinSecretLength)) {
+		t.Errorf("%+v", placeholder)
+	}
+	if plain := Placeholder(); plain.memory != DefaultMemory || plain.time != DefaultTime || plain.threads != DefaultThreads {
+		t.Errorf("without hashes: %+v", plain)
 	}
 }

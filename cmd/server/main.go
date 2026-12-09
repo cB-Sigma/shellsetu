@@ -438,7 +438,7 @@ func certificateIssuer(logger *slog.Logger, cfg config.Access) certs.Issuer {
 		return vaultIssuer(logger, cfg.Vault, cfg.CertIssuer)
 	case cfg.CertIssuer == config.IssuerStepCA && cfg.StepCA != nil:
 		step := cfg.StepCA
-		logger.Info("certificates come from step-ca", "addr", step.URL, "provisioner", step.Provisioner)
+		logger.Info("certificates come from step-ca", "addr", step.URL, "people_provisioner", step.Provisioner)
 		return certs.NewStepCA(certs.StepCAOptions{URL: step.URL, Provisioner: step.Provisioner, RootFingerprint: step.RootFingerprint, Principals: step.Principals})
 	case cfg.CertIssuer == config.IssuerLocal && cfg.LocalCA != nil:
 		return localIssuer(logger, cfg.LocalCA)

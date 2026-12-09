@@ -23,7 +23,7 @@ func clientCertificates(logger *slog.Logger, cfg config.Config, authority *agent
 	}
 	access.ClientCertificates = certs.NewService(agentauth.NewPersonCertificateIssuer(authority, audience, principals, issuer), logger)
 	logger.Info("certificates of people acting through a client are signed on a path of their own", "issuer", issuer.Name(),
-		"principals", strings.Join(principals, ","))
+		"principals", strings.Join(principals, ","), "audience", audience)
 }
 
 // clientIssuer is the issuer for people via clients, the audience of the relay's login tokens and the principals they
@@ -49,7 +49,7 @@ func clientIssuer(logger *slog.Logger, cfg config.Config) (certs.Issuer, string,
 			warnNoPrincipals(logger, "STEP_CA_PRINCIPALS")
 			return nil, "", nil
 		}
-		return certs.NewStepCA(certs.StepCAOptions{URL: step.URL, Provisioner: step.Provisioner, RootFingerprint: step.RootFingerprint,
+		return certs.NewStepCA(certs.StepCAOptions{URL: step.URL, Provisioner: logins.IssuerAudience, RootFingerprint: step.RootFingerprint,
 			Principals: step.Principals}), logins.IssuerAudience, step.Principals
 	}
 	return nil, "", nil
