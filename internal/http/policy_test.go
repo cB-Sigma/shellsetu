@@ -288,19 +288,29 @@ func TestThePolicyIsToldOnlyPrincipalsTheIssuerSignsExactly(t *testing.T) {
 	}
 }
 
-func TestARefusedCertificateDoesNotUseUpThePersonsSignings(t *testing.T) {
+// TestOnlyThePointsOwnFailuresGiveSigningsBack: a certificate refused because the point could not answer (it failed)
+// does not use up the person's signings; one it refused, like any signing, does: refusals are not to be asked for
+// faster than certificates.
+func TestOnlyThePointsOwnFailuresGiveSigningsBack(t *testing.T) {
 	fake := newPolicyFake(t, config.PolicyAuthZEN)
 	w := startAgentWorld(t, agentWorldOptions{settings: agentSettings, policy: fake.point})
 	w.access.Verifier = personNamed{user: "alice@example.com"}
-	fake.Deny(devauth.PolicyMatch{Action: policy.ActionIssueCertificate})
+	fake.down.Store(true)
 	for range signingsPerWindow + 2 {
+		if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusServiceUnavailable {
+			t.Fatalf("the point down: %d %v", status, body)
+		}
+	}
+	fake.down.Store(false)
+	fake.Deny(devauth.PolicyMatch{Action: policy.ActionIssueCertificate})
+	for range signingsPerWindow {
 		if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusForbidden {
 			t.Fatalf("refused: %d %v", status, body)
 		}
 	}
 	fake.Allow()
-	if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusOK {
-		t.Errorf("after the refusals: %d %v", status, body)
+	if status, body := w.call(t, http.MethodPost, certificatesPath, "a-person's-token", personKeyBody(t)); status != http.StatusTooManyRequests {
+		t.Errorf("after %d refusals: %d %v", signingsPerWindow, status, body)
 	}
 }
 

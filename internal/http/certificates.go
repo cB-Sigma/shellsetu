@@ -149,9 +149,7 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	if !r.policyAllows(w, req, r.certificateAsk(req.Context(), who, kind, service.Name(), request)) {
-		// Nothing was signed: a refusal does not use up the person's signings.
-		r.access.signings.release(who.Email, now)
+	if !r.certificatePolicyAllows(w, req, who, kind, service.Name(), request, now) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), signingWait)
@@ -176,6 +174,19 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 		Success: true, Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(certificate))),
 		Serial: issued.serial, ValidBefore: validBefore,
 	})
+}
+
+// certificatePolicyAllows asks the external policy about request's certificate from issuer (policyAllows); the signing
+// was counted at counted. When it refuses it has answered, and nothing was signed: when the point could not answer for
+// a reason of its own (a timeout, a failure), that does not use up the person's signings; a no or busy (their own
+// asking) does, so that refusals cannot be asked for faster than certificates.
+func (r *Relay) certificatePolicyAllows(w http.ResponseWriter, req *http.Request, who accessapi.Person, kind sessionKind, issuer string,
+	request certs.Request, counted time.Time) bool {
+	decision, ok := r.policyAllows(w, req, r.certificateAsk(req.Context(), who, kind, issuer, request))
+	if !ok && decision.NotTheCallers() {
+		r.access.signings.release(who.Email, counted)
+	}
+	return ok
 }
 
 // certificateAsk is what a request to sign carries: the public key, the principals it asks for (only the local CA

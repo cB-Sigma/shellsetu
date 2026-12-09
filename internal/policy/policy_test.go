@@ -415,3 +415,111 @@ func TestBrokenSettingsRefuseEverything(t *testing.T) {
 		t.Errorf("log: %s", logs.String())
 	}
 }
+
+// hangingPoint is a point whose answers wait for release (a yes then), counting the questions asked.
+func hangingPoint(t *testing.T) (*Point, chan struct{}, *atomic.Int32) {
+	t.Helper()
+	release := make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-release
+		_, _ = io.WriteString(w, `{"decision": true}`)
+	}))
+	t.Cleanup(server.Close)
+	p, _ := point(t, server, config.PolicyAuthZEN, "", func(c *config.Policy) { c.CacheTTL, c.Timeout = 0, 5*time.Second })
+	return p, release, &calls
+}
+
+func TestOneSubjectAskingTooMuchIsBusyOnlyItself(t *testing.T) {
+	p, release, calls := hangingPoint(t)
+	results := make(chan Decision, 3*MaxInFlightPerSubject)
+	// Many different questions about one person at once: MaxInFlightPerSubject are asked, the others are busy at once.
+	for i := range 3 * MaxInFlightPerSubject {
+		ask := connect(testUser)
+		ask.Resource.ID = strings.Repeat("w", i+1)
+		go func() { results <- p.Decide(context.Background(), ask) }()
+	}
+	busy := 0
+	for range 2 * MaxInFlightPerSubject {
+		if d := <-results; d.Reason == ReasonBusy {
+			busy++
+		}
+	}
+	waitFor(t, func() bool { return calls.Load() == MaxInFlightPerSubject })
+	if busy != 2*MaxInFlightPerSubject {
+		t.Fatalf("%d busy", busy)
+	}
+	// Meanwhile another person is asked about at once, not busy.
+	other := make(chan Decision, 1)
+	go func() { other <- p.Decide(context.Background(), connect("bob@example.com")) }()
+	waitFor(t, func() bool { return calls.Load() == MaxInFlightPerSubject+1 })
+	close(release)
+	if d := <-other; !d.Allowed {
+		t.Errorf("another subject: %+v", d)
+	}
+	for range MaxInFlightPerSubject {
+		if d := <-results; !d.Allowed {
+			t.Errorf("the first person's questions in the limit: %+v", d)
+		}
+	}
+	if d := p.Decide(context.Background(), connect(testUser)); !d.Allowed {
+		t.Errorf("once the questions are answered, the person is asked about again: %+v", d)
+	}
+}
+
+func TestACallerThatGivesUpGetsNoYesAndDoesNotCancelTheOthers(t *testing.T) {
+	p, release, calls := hangingPoint(t)
+	// The first caller (whose question is sent) gives up: the question goes on for the others.
+	first, cancelFirst := context.WithCancel(context.Background())
+	leader := make(chan Decision, 1)
+	go func() { leader <- p.Decide(first, connect(testUser)) }()
+	waitFor(t, func() bool { return calls.Load() == 1 })
+	follower := make(chan Decision, 1)
+	go func() { follower <- p.Decide(context.Background(), connect(testUser)) }()
+	// A second follower gives up while waiting: unavailable, never the yes that comes later.
+	quitter, quit := context.WithCancel(context.Background())
+	gaveUp := make(chan Decision, 1)
+	go func() { gaveUp <- p.Decide(quitter, connect(testUser)) }()
+	time.Sleep(20 * time.Millisecond)
+	cancelFirst()
+	quit()
+	if d := <-gaveUp; d.Allowed || !d.Unavailable {
+		t.Errorf("a follower that gave up: %+v", d)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	if d := <-follower; !d.Allowed {
+		t.Errorf("a follower, after the first caller gave up: %+v", d)
+	}
+	if d := <-leader; !d.Allowed {
+		t.Errorf("the first caller's own question went on: %+v", d)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("asked %d times", calls.Load())
+	}
+}
+
+func TestACallersOwnTimeIsNoPartOfTheQuestion(t *testing.T) {
+	var calls atomic.Int32
+	var sent atomic.Value
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls.Add(1)
+		var body evaluation
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		sent.Store(body.Context.Time)
+		_, _ = io.WriteString(w, `{"decision": true}`)
+	}))
+	t.Cleanup(server.Close)
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	p, _ := point(t, server, config.PolicyAuthZEN, "", nil)
+	p.now = func() time.Time { return now }
+	for _, given := range []string{"1999-01-01T00:00:00Z", "2042-01-01T00:00:00Z"} {
+		ask := connect(testUser)
+		ask.Context.Time = given
+		p.Decide(context.Background(), ask)
+	}
+	if calls.Load() != 1 || sent.Load() != "2026-12-09T10:00:00Z" {
+		t.Errorf("asked %d times, with the time %v", calls.Load(), sent.Load())
+	}
+}

@@ -37,6 +37,14 @@ func (a *Authority) policyAllows(ctx context.Context, ask policy.Ask) error {
 		Description: "the access policy does not allow this token (" + decision.Reason + ")"}
 }
 
+// Policy is the external policy decision point asked before each token is issued (Options.Policy); nil when off.
+func (a *Authority) Policy() *policy.Point {
+	if a == nil {
+		return nil
+	}
+	return a.policy
+}
+
 // tokenAsk is what the policy decision point is asked about a token: subjectType named name, for resource.
 func tokenAsk(subjectType, name, resource string, context policy.Context) policy.Ask {
 	return policy.Ask{SubjectType: subjectType, Name: name, Action: policy.ActionIssueToken,
