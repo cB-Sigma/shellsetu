@@ -1450,7 +1450,11 @@ With `WAG_ACCESS=on` the relay is that authorization server. This first part is 
   `/.well-known/jwks.json` holds the key the access tokens verify with.
 - Token requests are limited per client network (an IPv6 /64, an IPv4 address) to `WAG_TOKEN_REQUESTS_PER_MINUTE`
   (120 by default). An agent asks once per resource and keeps its token for its lifetime, but a platform that runs
-  many agents behind few addresses (Claude's agents reach the relay from Anthropic's) may need it raised.
+  many agents behind few addresses (Claude's agents reach the relay from Anthropic's) may need it raised. The limit
+  is kept by each relay process for each network, over a sliding minute: across a minute's boundary a network can get
+  up to about twice the limit, each replica counts on its own, and there is no limit across networks (one would let a
+  flood from many addresses lock every agent out). Put a front door that limits by volume (a load balancer or WAF) in
+  front of the token endpoint if it is reachable from the whole internet.
 
 Every registration names its issuer and keys, pins the tenant when the issuer is shared, and has a policy that names
 agents (never the issuer alone) and lists the `resources` they may ask for. For example:
