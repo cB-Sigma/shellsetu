@@ -124,10 +124,11 @@ func (a *Authority) IsAccessToken(token string) bool {
 }
 
 // VerifyAccessToken checks one of the relay's access tokens: ES256 under the relay's key, type at+jwt, issued by the
-// relay, within its time, for a resource a registration lists, naming an agent that the configuration still maps the
-// same way: the entry of that name still matches the grant the token was issued for (registration, agent_id, sub,
-// workspace, tenant), so a name given to another agent does not take the earlier one's tokens. Anything else is
-// ErrNotAnAccessToken.
+// relay, within its time, for a resource in WAG_RELAY_RESOURCES that the token's own registration also lists (a
+// resource that fronts the relay; a token for any other is that resource's), naming an agent that the configuration
+// still maps the same way: the entry of that name still matches the grant the token was issued for (registration,
+// agent_id, sub, workspace, tenant), so a name given to another agent does not take the earlier one's tokens.
+// Anything else is ErrNotAnAccessToken.
 func (a *Authority) VerifyAccessToken(token string) (Agent, error) {
 	claims, err := a.verifiedClaims(token)
 	if err != nil {

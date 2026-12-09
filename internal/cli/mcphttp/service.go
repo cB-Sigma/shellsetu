@@ -1,6 +1,8 @@
 package mcphttp
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,8 +178,30 @@ func (s *Service) bounded(next http.Handler) http.Handler {
 			return
 		}
 		req.Body = http.MaxBytesReader(w, req.Body, s.settings.MaxBody)
+		if req.Method == http.MethodPost && batched(req) {
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_request"`)
+			http.Error(w, "JSON-RPC batches are not taken: MCP has had none since 2025-06-18", http.StatusBadRequest)
+			return
+		}
 		next.ServeHTTP(w, req)
 	})
+}
+
+// leadingSpaceLimit bounds the white space read before a body's first character.
+const leadingSpaceLimit = 1 << 10
+
+// batched reports whether the body is a JSON-RPC batch (its first character other than white space is '['), or
+// starts with more white space than leadingSpaceLimit; it leaves the body whole for the next reader. A batch could
+// answer one of its requests before its initialize is done, which would free the new session's place too early.
+func batched(req *http.Request) bool {
+	reader := bufio.NewReaderSize(req.Body, leadingSpaceLimit+1)
+	req.Body = struct {
+		io.Reader
+		io.Closer
+	}{reader, req.Body}
+	start, _ := reader.Peek(leadingSpaceLimit + 1)
+	first := bytes.TrimLeft(start, " \t\r\n")
+	return len(first) == 0 && len(start) > leadingSpaceLimit || len(first) > 0 && first[0] == '['
 }
 
 // sessionHeader is the header of MCP's streamable HTTP that names a session.
@@ -287,28 +311,13 @@ func (s *Service) admit(info *auth.TokenInfo) (*agentSession, string) {
 // prune drops the places of sessions that ended, or never began, and closes those older than SessionTimeout (their
 // places are dropped when they end). s.mu is held.
 func (s *Service) prune(now time.Time) {
-	active := map[string]bool{}
 	for session := range s.sessions {
 		mcpSession, ended := session.state()
 		switch {
 		case ended || (mcpSession == nil && now.Sub(session.created) > pendingGrace):
 			delete(s.sessions, session)
-			continue
 		case mcpSession != nil && now.Sub(session.created) > s.settings.SessionTimeout:
 			go func() { _ = mcpSession.Close() }()
-		}
-		active[session.agent] = true
-	}
-	s.forgetHosts(active)
-}
-
-// forgetHosts drops the known hosts of agents with no session now: they start again from --known-hosts.
-func (s *Service) forgetHosts(active map[string]bool) {
-	s.hostsMu.Lock()
-	defer s.hostsMu.Unlock()
-	for agent := range s.knownHosts {
-		if !active[agent] {
-			delete(s.knownHosts, agent)
 		}
 	}
 }
@@ -391,7 +400,9 @@ func (a *agentSession) currentToken(context.Context) (string, error) {
 	return a.token, nil
 }
 
-// knownHostsOf is agent's own known hosts, in memory, starting from --known-hosts.
+// knownHostsOf is agent's own known hosts, in memory, starting from --known-hosts, and kept until the service
+// restarts, so that a key trusted on first use stays the one trusted. They are bounded: an agent reaches only the
+// servers its mapping allows, so each holds at most that many (and --known-hosts) per agent of the relay's.
 func (s *Service) knownHostsOf(agent string) *remote.KnownHosts {
 	s.hostsMu.Lock()
 	defer s.hostsMu.Unlock()

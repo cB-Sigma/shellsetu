@@ -1657,11 +1657,13 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
   relay under its configuration directory), read once and never written. Use it in production. With
   `--accept-new-host-keys` a server's key is also trusted the first time an agent's session meets it, in memory only
   and for that agent only (each agent keeps its own): trust on first use, so a connection that is intercepted the
-  first time is trusted from then on, until the service restarts.
+  first time is trusted from then on, until the service restarts. Each agent's store is kept that long and is
+  bounded: an agent reaches only the servers its mapping allows, so it holds at most that many keys.
 - **Limits.** `--max-sessions` (64) and `--max-sessions-per-agent` (4) at once (more is 429; a request that makes
   no session gives its place back at once), `--max-concurrent-calls` (4 tool calls in flight at once in a session;
-  more are answered with an error), `--max-body` (8 MiB), `--idle-timeout` (10m) and `--session-timeout` (1h).
-  `--read-only` is as `shellsetu mcp --read-only`.
+  more are answered with an error), `--max-body` (8 MiB), `--idle-timeout` (10m) and `--session-timeout` (1h). A
+  JSON-RPC batch is refused (400): MCP has had none since 2025-06-18. `--read-only` is as `shellsetu mcp
+  --read-only`.
 - **TLS.** `--tls-cert` and `--tls-key` serve TLS; `--behind-tls` serves plain HTTP when a proxy in front terminates
   TLS (it must pass the `Host` header on: the service answers only for its resource's host, letter case and the
   default port aside, 421 otherwise). Without
