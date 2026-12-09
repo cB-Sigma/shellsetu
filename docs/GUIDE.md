@@ -1061,7 +1061,9 @@ your terminal / AI agent                            this service                
                                      ticket
 ```
 
-`make cli` builds it for Linux, macOS and Windows on amd64 and arm64 (`bin/shellsetu-<os>-<arch>`); it is not in the
+Each [GitHub release](https://github.com/cb-sigma/shellsetu/releases) has it for Linux, macOS and Windows on amd64
+and arm64, with a `checksums.txt` ([install](terminal-and-agents/cli.md#install)); `go install
+github.com/cb-sigma/shellsetu/cmd/shellsetu@<version>` and, from source, `make cli` work too. It is not in the
 container image. Its own code is `internal/cli/` (`signin`, `relayclient`, `remote`, `mcpserver`).
 
 ### Signing in
@@ -1749,8 +1751,9 @@ A flag given wins over its environment variable.
   never what a call carried or returned), and the lines in [LOGS.md](LOGS.md#the-remote-mcp-service).
 
 **Deploying it** (for whoever runs the platform's containers; the image and manifests are theirs): one more service,
-separate from the relay, running the `shellsetu` binary (`make cli` builds it for Linux, macOS and Windows, amd64 and
-arm64) with `mcp serve` and the settings above as environment variables. It needs:
+separate from the relay, running the `shellsetu` binary (from a [GitHub release](https://github.com/cb-sigma/shellsetu/releases)
+after 0.1.0, which predates `mcp serve`; until then `go install github.com/cb-sigma/shellsetu/cmd/shellsetu@main` or
+`make cli`) with `mcp serve` and the settings above as environment variables. It needs:
 
 - inbound HTTPS from the agents' platform at the resource's host, on the default port (its own TLS, or a proxy's with
   `--behind-tls` that passes `Host` on);
