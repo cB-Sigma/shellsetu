@@ -47,6 +47,14 @@ Windows on amd64 and arm64, with a `checksums.txt`.
     Add that folder to your `PATH`, and compare the zip's SHA-256 (`Get-FileHash shellsetu.zip`) with
     `checksums.txt` from the same release.
 
+=== "go install"
+
+    With Go 1.27 or newer (the binary then reports its version as `dev`):
+
+    ```sh
+    go install github.com/cb-sigma/shellsetu/cmd/shellsetu@v0.1.0
+    ```
+
 === "From source"
 
     ```sh
