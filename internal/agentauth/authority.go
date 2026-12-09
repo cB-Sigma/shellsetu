@@ -1,0 +1,253 @@
+// Package agentauth is the relay's authorization server for AI agents that present a Workload Authorization Grant
+// (draft-carleton-workload-authz-grant; docs/GUIDE.md, "AI agents with WAG"). An agent sends a short-lived grant from
+// a registered issuer to the token endpoint as an RFC 7523 JWT bearer assertion, with the resource it wants; the
+// grant is checked by oauth-wag (signature, typ, audience, lifetime, tenant pin, policy, single use) and exchanged
+// for a short-lived access token of the relay's own, for that resource only. No refresh token, no client
+// authentication. Neither the grant nor the access token is ever logged.
+package agentauth
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	wagconfig "github.com/cB-Sigma/oauth-wag/go/config"
+	"github.com/cB-Sigma/oauth-wag/go/replay"
+	"github.com/cB-Sigma/oauth-wag/go/wag"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/cb-sigma/shellsetu/internal/certs/kms"
+	"github.com/cb-sigma/shellsetu/internal/config"
+)
+
+// The OAuth values this authorization server speaks.
+const (
+	// GrantTypeJWTBearer is RFC 7523's grant type, the only one accepted.
+	GrantTypeJWTBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	// GrantProfileWAG is how the metadata says the JWT bearer grant takes Workload Authorization Grants.
+	GrantProfileWAG = "urn:ietf:params:oauth:grant-profile:wag"
+	// ErrorTemporarilyUnavailable is the OAuth error for a refusal that says nothing about the grant: try again.
+	ErrorTemporarilyUnavailable = "temporarily_unavailable"
+	// accessTokenType is the access token's typ (RFC 9068).
+	accessTokenType = "at+jwt"
+	// JWKSPath and MetadataPath are where the key set and the RFC 8414 metadata are served.
+	JWKSPath     = "/.well-known/jwks.json"
+	MetadataPath = "/.well-known/oauth-authorization-server"
+	// keyRegistration names the matched issuer registration, in the log and in the access token's wag claim.
+	keyRegistration = "registration"
+	// replayCapacity bounds the grant identifiers remembered in memory.
+	replayCapacity = 200_000
+	// keyRetry is how often a key service's public key is asked for until it answers.
+	keyRetry = 30 * time.Second
+)
+
+// Authority exchanges grants for access tokens.
+type Authority struct {
+	issuer    string
+	lifetime  time.Duration
+	validator *wag.Validator
+	signer    signer
+	service   *serviceSigner
+	logger    *slog.Logger
+	now       func() time.Time
+}
+
+// Options are what New needs besides the configuration.
+type Options struct {
+	// Logger receives the accepted and refused grants; nil is slog.Default().
+	Logger *slog.Logger
+	// Now overrides the clock (tests).
+	Now func() time.Time
+	// KeyBackend overrides the key service of a key that is not a file (tests).
+	KeyBackend kms.Backend
+}
+
+// New builds the authority from cfg (config.WAG, checked already). It contacts nothing: issuers' key sets are read
+// when the first grant arrives, and a key service's public key once Start runs.
+func New(cfg *config.WAG, opt Options) (*Authority, error) {
+	if opt.Logger == nil {
+		opt.Logger = slog.Default()
+	}
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	cache, err := replayCache(cfg)
+	if err != nil {
+		return nil, err
+	}
+	validator, err := wagconfig.New(config.VerifierJSON(cfg), cfg.Registrations, wagconfig.Options{Replay: cache, Now: opt.Now})
+	if err != nil {
+		return nil, fmt.Errorf("WAG_CONFIG: %w", err)
+	}
+	a := &Authority{issuer: cfg.Issuer, lifetime: cfg.TokenLifetime, validator: validator, logger: opt.Logger, now: opt.Now}
+	if err := a.useKey(cfg.SigningKey, opt); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// replayCache is where grant identifiers are remembered: Redis when set, this relay's memory otherwise.
+func replayCache(cfg *config.WAG) (wag.ReplayCache, error) {
+	if !cfg.ReplayRedis.IsSet() {
+		return replay.NewMemory(replayCapacity), nil
+	}
+	options, err := redis.ParseURL(cfg.ReplayRedis.Reveal())
+	if err != nil {
+		return nil, errors.New("WAG_REPLAY_REDIS_URL cannot be used")
+	}
+	return replay.NewRedis(redis.NewClient(options), "shellsetu:wag:"), nil
+}
+
+// useKey sets the signer: the file's key, or the key service's, whose public half Start reads.
+func (a *Authority) useKey(key config.RelaySigningKey, opt Options) error {
+	if key.Source == config.KeySourceFile {
+		if key.Private == nil {
+			return errors.New("RELAY_SIGNING_KEY: no key was read")
+		}
+		a.signer = newFileSigner(key.Private.Key())
+		return nil
+	}
+	backend := opt.KeyBackend
+	if backend == nil {
+		backend = kms.New(key.Source, key.Ref)
+	}
+	if backend == nil {
+		return fmt.Errorf("RELAY_SIGNING_KEY: this build has no %s support", key.Source)
+	}
+	a.service = &serviceSigner{backend: backend, logger: opt.Logger}
+	a.signer = a.service
+	return nil
+}
+
+// Start reads a key service's public key in the background until it answers or ctx ends. Nothing for a file key.
+func (a *Authority) Start(ctx context.Context) {
+	if a.service != nil {
+		go a.service.start(ctx, keyRetry)
+	}
+}
+
+// Ready reports whether the signing key's public half is known (always, for a file key).
+func (a *Authority) Ready() bool {
+	_, _, ok := a.signer.public()
+	return ok
+}
+
+// Issuer is the relay's issuer identifier.
+func (a *Authority) Issuer() string { return a.issuer }
+
+// Token is an issued access token and what the response says about it.
+type Token struct {
+	AccessToken string
+	ExpiresIn   int
+	Scope       string
+}
+
+// Exchange checks the grant for resource (and scope, when asked) and issues an access token. A refusal is a
+// *wag.Error whose Code is the OAuth error and whose Description may be shown to the caller.
+func (a *Authority) Exchange(ctx context.Context, assertion, resource string, scope *string) (Token, error) {
+	if !a.Ready() {
+		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the authorization server's signing key is not ready", Err: errKeyNotReady}
+	}
+	grant, scopes, err := a.validator.Verify(ctx, assertion, resource, scope)
+	if err != nil {
+		a.logRefusal(err)
+		return Token{}, err
+	}
+	token, err := a.issue(ctx, grant, resource, scopes)
+	if err != nil {
+		a.logger.Error("a WAG was accepted but no access token could be signed", keyRegistration, grant.Registration, "cause", err.Error())
+		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the access token could not be signed", Err: err}
+	}
+	a.logger.Info("WAG accepted", keyRegistration, grant.Registration, "agent", grant.Agent.String(), "workspace", grant.Workspace,
+		"agent_id", grant.AgentID, "platform", grant.Platform, "jti", grant.JTI, "scope", token.Scope, "resource", resource,
+		"expires_in", token.ExpiresIn)
+	return token, nil
+}
+
+// logRefusal logs why a grant was refused: its reason code and who must act, never the grant.
+func (a *Authority) logRefusal(err error) {
+	refusal := wag.AsError(err)
+	if refusal == nil {
+		a.logger.Info("WAG refused", "reason", "internal")
+		return
+	}
+	fields := []any{"error", refusal.Code, "reason", string(refusal.Reason), "actor", string(refusal.Actor)}
+	if refusal.Err != nil {
+		fields = append(fields, "cause", refusal.Err.Error())
+	}
+	a.logger.Info("WAG refused", fields...)
+}
+
+// issue signs the access token: for resource only, as long as the configured lifetime, never longer than the grant
+// could be presented by much.
+func (a *Authority) issue(ctx context.Context, grant *wag.Grant, resource string, scopes []string) (Token, error) {
+	now := a.now()
+	scope := strings.Join(scopes, " ")
+	claims := map[string]any{
+		"iss": a.issuer, "sub": grant.Agent.String(), "aud": resource, "client_id": grant.Registration,
+		"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(a.lifetime).Unix(), "jti": randomID(),
+		"wag": map[string]string{keyRegistration: grant.Registration, "tenant": grant.Tenant, "workspace": grant.Workspace,
+			"agent_id": grant.AgentID, "platform": grant.Platform},
+	}
+	if scope != "" {
+		claims["scope"] = scope
+	}
+	signed, err := a.sign(ctx, claims)
+	if err != nil {
+		return Token{}, err
+	}
+	return Token{AccessToken: signed, ExpiresIn: int(a.lifetime.Seconds()), Scope: scope}, nil
+}
+
+// sign writes claims as an ES256 JWT of type at+jwt under the relay's key.
+func (a *Authority) sign(ctx context.Context, claims map[string]any) (string, error) {
+	_, kid, ok := a.signer.public()
+	if !ok {
+		return "", errKeyNotReady
+	}
+	header, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": accessTokenType, "kid": kid})
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	signature, err := a.signer.sign(ctx, digestOf(input))
+	if err != nil {
+		return "", err
+	}
+	return input + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+// JWKS is the relay's public key set; ok is false until the key is known.
+func (a *Authority) JWKS() (map[string]any, bool) {
+	key, kid, ok := a.signer.public()
+	if !ok {
+		return nil, false
+	}
+	return map[string]any{"keys": []map[string]string{jwk(key, kid)}}, true
+}
+
+// Metadata is the RFC 8414 authorization server metadata.
+func (a *Authority) Metadata() map[string]any {
+	return map[string]any{
+		"issuer":                                 a.issuer,
+		"token_endpoint":                         a.issuer + config.WAGTokenPath,
+		"jwks_uri":                               a.issuer + JWKSPath,
+		"grant_types_supported":                  []string{GrantTypeJWTBearer},
+		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
+		"token_endpoint_auth_methods_supported":  []string{"none"},
+	}
+}
+
+// randomID is a fresh, unguessable token identifier.
+func randomID() string {
+	b := make([]byte, 18)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}

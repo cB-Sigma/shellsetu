@@ -2024,6 +2024,12 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `AGENT_TICKETS_PER_MINUTE` | `30` | agent tickets per person per minute |
 | `AGENT_CERTIFICATES_PER_MINUTE` | `6` | agent certificate requests per person per minute |
 | `AGENT_REQUIRE_ACCESS_POLICY` | `true` | with an access service, refuse agents unless it states a policy for them (this version's never does). No effect without one |
+| `WAG_ACCESS` | `off` | `on` lets AI agents exchange a Workload Authorization Grant (WAG) from a registered issuer for a short-lived access token of the relay's, at `POST /api/v1/oauth/token`, with metadata at `/.well-known/oauth-authorization-server` and keys at `/.well-known/jwks.json`. Needs sign-in, `PUBLIC_HOST` (the issuer is `https://PUBLIC_HOST`), `WAG_CONFIG` and `RELAY_SIGNING_KEY`; anything missing leaves it off |
+| `WAG_CONFIG` | unset | path to a JSON file `{"registrations": [...]}` in oauth-wag's shape: each trusted issuer with its keys, tenant pin, profile (`claude-tag` is opt-in) and policy. A policy must name agents (subjects, a subject prefix or claims such as `workspace`), never the issuer alone |
+| `RELAY_SIGNING_KEY` | unset | the relay's ES256 key for its access tokens: `file:/path` to a P-256 private key only its owner may read, or `awskms:`, `gcpkms:` or `azurekv:` as for `LOCAL_CA_KEY` (read in the background; tokens wait for it) |
+| `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m`. No refresh token is issued |
+| `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |
+| `RELAY_REPLICAS` | `1` | how many relays run behind one address. Above 1, WAG stays off without `WAG_REPLAY_REDIS_URL` |
 | `VAULT_ADDR` | unset | **switches certificates on** (needs sign-in): Vault's address, e.g. `https://vault.example`. The relay calls it to sign (and must reach it and trust its TLS certificate); the browser calls it for the keychain and while the relay cannot reach it, so Vault must also allow this page's origin (CORS). A `VAULT_ADDR` that is in the environment for another reason (a platform that sets it for every workload) switches this on too, and then needs the `OIDC_*` settings and the two `VAULT_*` ones below, or the relay refuses everything |
 | `VAULT_JWT_MOUNT` | `jwt` | mount path of Vault's JWT auth method |
 | `VAULT_JWT_ROLE` | unset | the JWT role to log in with. Required with `VAULT_ADDR` |

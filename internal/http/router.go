@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 
+	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/assist"
 	"github.com/cb-sigma/shellsetu/internal/privacy"
 	"github.com/cb-sigma/shellsetu/pkg/respond"
@@ -51,6 +52,9 @@ type Deps struct {
 	// Keychain is where the page keeps people's keychains (config.Keychain). The zero value is the default: auto,
 	// locking after 15 minutes.
 	Keychain KeychainSettings
+	// WAG is the authorization server for agents that present a Workload Authorization Grant (internal/agentauth,
+	// config.WAG). Nil, the default: its token endpoint, metadata and key set do not exist.
+	WAG *agentauth.Authority
 }
 
 // post starts the pattern of a POST route.
@@ -95,6 +99,10 @@ func NewRouter(deps Deps) http.Handler {
 		mux.HandleFunc(post+assistPath, deps.Relay.askAssist)
 	}
 	mux.HandleFunc("GET "+caPublicKeyPath, deps.Relay.caPublicKey)
+	if deps.WAG != nil {
+		endpoints := &wagEndpoints{authority: deps.WAG, trusted: deps.Relay.trustedProxies, limit: signingLimit{per: wagTokensPerMinute}}
+		endpoints.register(mux)
+	}
 	// Unknown API paths answer JSON 404s, never the React app's index.html.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		respond.Error(w, http.StatusNotFound, "not found")

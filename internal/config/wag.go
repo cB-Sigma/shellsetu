@@ -1,0 +1,291 @@
+package config
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	wagconfig "github.com/cB-Sigma/oauth-wag/go/config"
+	"github.com/cB-Sigma/oauth-wag/go/replay"
+	"golang.org/x/crypto/ssh"
+)
+
+// WAG is the relay's own authorization server for AI agents that present a Workload Authorization Grant
+// (docs/GUIDE.md, "AI agents with WAG"): it exchanges a grant from a registered issuer for a short-lived access token
+// of the relay's. Off (nil) unless WAG_ACCESS=on with sign-in, PUBLIC_HOST, a usable WAG_CONFIG and a relay signing
+// key; any WAG setting that cannot be used leaves it off, never wider.
+type WAG struct {
+	// Issuer is the relay's issuer identifier: https://PUBLIC_HOST. Grants must name it (or TokenEndpoint) as aud.
+	Issuer string
+	// TokenEndpoint is where agents exchange grants: Issuer + WAGTokenPath.
+	TokenEndpoint string
+	// Registrations are the trusted grant issuers (WAG_CONFIG's "registrations"), each in oauth-wag's shared JSON
+	// shape: issuer, keys, tenant pin, profile and policy. Already checked: config.New accepted them.
+	Registrations []json.RawMessage
+	// RegistrationNames are the registrations' ids, for the log.
+	RegistrationNames []string
+	// ReplayRedis is where grant identifiers are remembered when several relays run (WAG_REPLAY_REDIS_URL); unset:
+	// this relay's memory.
+	ReplayRedis Secret
+	// TokenLifetime is how long an access token lasts (WAG_TOKEN_LIFETIME, default 5m, 5m to 15m).
+	TokenLifetime time.Duration
+	// SigningKey is the key the relay signs its access tokens with (RELAY_SIGNING_KEY).
+	SigningKey RelaySigningKey
+}
+
+// RelaySigningKey is the relay's own ES256 (P-256) key: a file read once and held in memory, or a key that stays in a
+// cloud key service (Source awskms, gcpkms or azurekv, named by Ref).
+type RelaySigningKey struct {
+	Source string
+	Ref    string
+	// Private is the key read from a file (Source file); nil for a key service. It never prints.
+	Private *SigningKey
+}
+
+// SigningKey holds a private key that must never be printed or logged.
+type SigningKey struct{ key *ecdsa.PrivateKey }
+
+// NewSigningKey wraps key (tests, and keys made by the caller).
+func NewSigningKey(key *ecdsa.PrivateKey) *SigningKey { return &SigningKey{key: key} }
+
+// Key is the private key.
+func (k *SigningKey) Key() *ecdsa.PrivateKey { return k.key }
+
+// String never shows the key.
+func (k *SigningKey) String() string { return "[redacted signing key]" }
+
+// GoString never shows the key.
+func (k *SigningKey) GoString() string { return k.String() }
+
+// MarshalText never writes the key.
+func (k *SigningKey) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
+
+// WAGTokenPath is the token endpoint's path.
+const WAGTokenPath = "/api/v1/oauth/token"
+
+// The WAG settings' names.
+const (
+	keyWAGAccess        = "WAG_ACCESS"
+	keyWAGConfig        = "WAG_CONFIG"
+	keyWAGReplayRedis   = "WAG_REPLAY_REDIS_URL"
+	keyWAGTokenLifetime = "WAG_TOKEN_LIFETIME"
+	keyRelaySigningKey  = "RELAY_SIGNING_KEY"
+	keyRelayReplicas    = "RELAY_REPLICAS"
+	// wagOff ends the warnings that leave WAG off.
+	wagOff = ": WAG access is off until it is fixed"
+)
+
+// Bounds of the WAG settings.
+const (
+	DefaultWAGTokenLifetime = 5 * time.Minute
+	minWAGTokenLifetime     = 5 * time.Minute
+	maxWAGTokenLifetime     = 15 * time.Minute
+	// wagConfigLimit bounds WAG_CONFIG's file.
+	wagConfigLimit = 256 << 10
+)
+
+// wagKeys are the settings that mean nothing without WAG_ACCESS=on.
+var wagKeys = []string{keyWAGConfig, keyWAGReplayRedis, keyWAGTokenLifetime, keyRelaySigningKey}
+
+// wag reads the WAG_* settings for cfg, whose sign-in and PUBLIC_HOST are read already.
+func (l *loader) wag(cfg Config) *WAG {
+	if !l.wagAsked() {
+		return nil
+	}
+	problems := &problemList{}
+	l.wagNeeds(cfg, problems)
+	issuer := "https://" + cfg.PublicHost
+	w := &WAG{
+		Issuer:        issuer,
+		TokenEndpoint: issuer + WAGTokenPath,
+		ReplayRedis:   l.wagReplay(problems),
+		TokenLifetime: l.wagLifetime(problems),
+		SigningKey:    l.relaySigningKey(problems),
+	}
+	if cfg.PublicHost != "" {
+		w.Registrations, w.RegistrationNames = l.wagRegistrations(w, problems)
+	}
+	if len(problems.found) > 0 {
+		for _, problem := range problems.found {
+			l.warn(problem + wagOff)
+		}
+		return nil
+	}
+	return w
+}
+
+// wagAsked reads WAG_ACCESS: true only for on. Anything else is off, warned about when it is not off or unset, and
+// the other WAG settings are warned about when set without it.
+func (l *loader) wagAsked() bool {
+	switch value := strings.ToLower(l.text(keyWAGAccess)); value {
+	case "on":
+		return true
+	case "", "off":
+	default:
+		l.warn(keyWAGAccess + "=" + value + " is not on or off: WAG access is off")
+		return false
+	}
+	if l.anySet(wagKeys) {
+		l.warn("WAG_* settings are set but " + keyWAGAccess + " is not on: they do nothing")
+	}
+	return false
+}
+
+// wagNeeds: sign-in to tell agents from people, PUBLIC_HOST for the issuer identifier, and one replay store for all
+// relays.
+func (l *loader) wagNeeds(cfg Config, problems *problemList) {
+	if cfg.Access.Mode != AccessOn {
+		problems.add("%s=on needs sign-in (OIDC_*)", keyWAGAccess)
+	}
+	if cfg.PublicHost == "" {
+		problems.add("%s=on needs PUBLIC_HOST: it is the relay's issuer identifier (https://PUBLIC_HOST)", keyWAGAccess)
+	}
+	replicas := l.int(keyRelayReplicas, 1)
+	if replicas > 1 && l.text(keyWAGReplayRedis) == "" {
+		problems.add("%s=%d needs %s: each relay's memory would accept a grant the others have already used", keyRelayReplicas, replicas, keyWAGReplayRedis)
+	}
+}
+
+// wagReplay reads WAG_REPLAY_REDIS_URL: unset, or a redis:// or rediss:// URL.
+func (l *loader) wagReplay(problems *problemList) Secret {
+	value := l.text(keyWAGReplayRedis)
+	if value == "" {
+		return Secret{}
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "redis" && parsed.Scheme != "rediss") || parsed.Host == "" {
+		problems.add("%s is not a redis:// or rediss:// URL", keyWAGReplayRedis)
+		return Secret{}
+	}
+	return NewSecret(value)
+}
+
+// wagLifetime reads WAG_TOKEN_LIFETIME: a duration from 5m to 15m, 5m when unset.
+func (l *loader) wagLifetime(problems *problemList) time.Duration {
+	value := l.text(keyWAGTokenLifetime)
+	if value == "" {
+		return DefaultWAGTokenLifetime
+	}
+	lifetime, err := time.ParseDuration(value)
+	if err != nil || lifetime < minWAGTokenLifetime || lifetime > maxWAGTokenLifetime {
+		problems.add(keyWAGTokenLifetime+"=%q is not a duration from %s to %s", value, minWAGTokenLifetime, maxWAGTokenLifetime)
+		return 0
+	}
+	return lifetime
+}
+
+// relaySigningKey reads RELAY_SIGNING_KEY: file:/path to a P-256 private key only its owner may read, or a key in a
+// cloud key service (awskms:, gcpkms:, azurekv:), whose public half is read later, never at startup.
+func (l *loader) relaySigningKey(problems *problemList) RelaySigningKey {
+	spec := l.text(keyRelaySigningKey)
+	if spec == "" {
+		problems.add("%s is not set (file:/path, awskms:<key ARN>, gcpkms:<key version> or azurekv:<key URL>)", keyRelaySigningKey)
+		return RelaySigningKey{}
+	}
+	source, reference, _ := strings.Cut(spec, ":")
+	if problem := keyReferenceProblem(source, reference); problem != "" {
+		problems.add(keyRelaySigningKey+"=%q %s", spec, problem)
+		return RelaySigningKey{}
+	}
+	key := RelaySigningKey{Source: source, Ref: reference}
+	if source == KeySourceFile {
+		key.Private = readSigningKey(reference, problems)
+	}
+	return key
+}
+
+// readSigningKey reads a P-256 private key (PEM: EC, PKCS #8, or OpenSSH) from a file only its owner may read.
+func readSigningKey(path string, problems *problemList) *SigningKey {
+	contents, problem := readPrivateFile(path)
+	if problem != "" {
+		problems.add("%s %s", keyRelaySigningKey, problem)
+		return nil
+	}
+	defer clear(contents)
+	raw, err := ssh.ParseRawPrivateKey(contents)
+	if err != nil {
+		problems.add("%s=file:%s is not an unencrypted private key", keyRelaySigningKey, path)
+		return nil
+	}
+	key, ok := raw.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P256() {
+		problems.add("%s=file:%s is not a P-256 (ES256) key", keyRelaySigningKey, path)
+		return nil
+	}
+	return &SigningKey{key: key}
+}
+
+// wagFile is WAG_CONFIG's shape: the trusted issuers, nothing else (the relay sets the issuer and audiences itself).
+type wagFile struct {
+	Registrations []json.RawMessage `json:"registrations"`
+}
+
+// wagRegistrations reads WAG_CONFIG and has oauth-wag check it as the relay will use it. It fetches nothing: key
+// sets are read when the first grant arrives.
+func (l *loader) wagRegistrations(w *WAG, problems *problemList) ([]json.RawMessage, []string) {
+	path := l.text(keyWAGConfig)
+	if path == "" {
+		problems.add("%s is not set: it names the JSON file of trusted grant issuers", keyWAGConfig)
+		return nil, nil
+	}
+	file, problem := readWAGFile(path)
+	if problem != "" {
+		problems.add("%s=%s %s", keyWAGConfig, path, problem)
+		return nil, nil
+	}
+	if _, err := wagconfig.New(VerifierJSON(w), file.Registrations, wagconfig.Options{Replay: replay.NewMemory(1)}); err != nil {
+		problems.add("%s=%s is refused: %v", keyWAGConfig, path, err)
+		return nil, nil
+	}
+	return file.Registrations, registrationNames(file.Registrations)
+}
+
+// readWAGFile reads and decodes WAG_CONFIG: one JSON object with a non-empty "registrations" list and nothing else.
+func readWAGFile(path string) (wagFile, string) {
+	opened, err := os.Open(path)
+	if err != nil {
+		return wagFile{}, "cannot be read"
+	}
+	defer opened.Close()
+	contents, err := io.ReadAll(io.LimitReader(opened, wagConfigLimit+1))
+	if err != nil || len(contents) > wagConfigLimit {
+		return wagFile{}, fmt.Sprintf("cannot be read, or is over %d bytes", wagConfigLimit)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(contents))
+	decoder.DisallowUnknownFields()
+	var file wagFile
+	if err := decoder.Decode(&file); err != nil {
+		return wagFile{}, "is not a JSON object with only \"registrations\""
+	}
+	if len(file.Registrations) == 0 {
+		return wagFile{}, "lists no registrations"
+	}
+	return file, ""
+}
+
+// VerifierJSON is the verifier part of oauth-wag's configuration for w: the relay's issuer and token endpoint as
+// audiences, and a resource required, as MCP requires.
+func VerifierJSON(w *WAG) json.RawMessage {
+	verifier, _ := json.Marshal(map[string]any{"issuer": w.Issuer, "token_endpoint": w.TokenEndpoint, "require_resource": true})
+	return verifier
+}
+
+// registrationNames are the registrations' ids, as oauth-wag reads them.
+func registrationNames(registrations []json.RawMessage) []string {
+	names := make([]string, 0, len(registrations))
+	for _, raw := range registrations {
+		var named struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(raw, &named)
+		names = append(names, named.ID)
+	}
+	return names
+}
