@@ -219,6 +219,102 @@ WARN, at startup, with agent access on and no agent app: only clients that say `
 mcp`) are held to the agent policy; a person's own script can say `cli`. Set `OIDC_AGENT_CLIENT_ID` to bind agents by
 their credential.
 
+## AI agents with WAG
+
+These lines appear only with `WAG_ACCESS=on` (GUIDE.md, "AI agents with WAG"). Neither a grant nor an access token is
+ever logged.
+
+### `WAG access is on: agents may exchange a Workload Authorization Grant for an access token`
+
+INFO, at startup.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `issuer` | string | no | the relay's issuer identifier, `https://PUBLIC_HOST` |
+| `token_endpoint` | string | no | where agents exchange grants |
+| `registrations` | string | no | the trusted issuers' registration ids from `WAG_CONFIG`, comma-separated |
+| `token_lifetime` | string | no | `WAG_TOKEN_LIFETIME` |
+| `replay` | string | no | where used grants are remembered: `memory` or `redis` (never the URL) |
+| `signing_key_source` | string | no | `RELAY_SIGNING_KEY`'s source: `file`, `awskms`, `gcpkms` or `azurekv` |
+
+### `WAG access is off: its authorization server cannot be built`
+
+WARN, at startup: the settings were read but the authorization server could not be made from them. Grants are
+refused (the token endpoint does not exist).
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `cause` | string | no | why |
+
+### `the relay's signing key is ready`
+
+INFO, once a key service has answered with the public half of `RELAY_SIGNING_KEY` (never for a key file, which is
+ready at startup).
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `key_source` | string | no | `awskms`, `gcpkms` or `azurekv` |
+| `key` | string | no | the key's reference |
+| `kid` | string | no | the key's RFC 7638 thumbprint, the `kid` of the relay's access tokens |
+
+### `the relay's signing key cannot be read yet; WAG tokens wait for it`
+
+WARN, every 30 seconds until the key service answers. Until then the token endpoint answers 503
+`temporarily_unavailable`.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `key_source` | string | no | `awskms`, `gcpkms` or `azurekv` |
+| `key` | string | no | the key's reference |
+| `cause` | string | no | what the key service answered |
+
+### `the relay's signing key is not a P-256 (ES256) key; WAG tokens are refused until it is`
+
+WARN: the key service's key is of another type or curve.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `key_source` | string | no | `awskms`, `gcpkms` or `azurekv` |
+| `key` | string | no | the key's reference |
+
+### `WAG accepted`
+
+INFO. A grant was checked (signature, `typ`, audience, lifetime, tenant pin, policy, single use) and exchanged for an
+access token.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `registration` | string | no | the `WAG_CONFIG` registration the grant matched |
+| `agent` | string | no | the agent: its issuer, pinned tenant and subject, never the subject alone |
+| `workspace` | string | no | the grant's `workspace` claim, when it has one |
+| `agent_id` | string | no | the grant's `agent_id` claim, when it has one |
+| `platform` | string | no | the grant's `platform` claim, e.g. `managed_agents` |
+| `jti` | string | no | the grant's identifier, now used |
+| `scope` | string | no | the scopes granted, space-separated |
+| `resource` | string | no | the resource the access token is for (its audience) |
+| `expires_in` | integer | no | the access token's life in seconds |
+
+### `WAG refused`
+
+INFO. A grant, or a token request, was refused; the answer carries the same OAuth error.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `error` | string | no | the OAuth error: `invalid_grant`, `invalid_target`, `invalid_scope`, `invalid_request` or `temporarily_unavailable` |
+| `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`; `internal` when it is not one of them |
+| `actor` | string | no | who must act to fix it: `platform` (the agent's), `administrator` (this relay's), or empty |
+| `cause` | string | no | detail for the operator; never the grant |
+
+### `a WAG was accepted but no access token could be signed`
+
+ERROR. The grant was good, but the relay's signing key did not sign; the agent is told 503
+`temporarily_unavailable` and may try again with a new grant.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `registration` | string | no | the registration the grant matched |
+| `cause` | string | no | why the signature failed |
+
 ## The access service
 
 ### `access service unreachable`

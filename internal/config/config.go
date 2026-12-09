@@ -51,6 +51,9 @@ type Config struct {
 	Assist *Assist
 	// Agents is the relay's policy for AI agents' sessions (AGENT_*; agents.go); nil: agent sessions are refused.
 	Agents *Agents
+	// WAG is the relay's authorization server for agents that present a Workload Authorization Grant (WAG_*;
+	// wag.go); nil: none, its routes do not exist.
+	WAG *WAG
 	// Keychain is where the page keeps people's keychains (KEYCHAIN_DRIVER) and when a browser keychain locks
 	// itself (KEYCHAIN_AUTOLOCK_MIN).
 	Keychain Keychain
@@ -82,6 +85,7 @@ func Load(getenv func(string) string) (Config, []string) {
 	cfg.Personal = l.personal(cfg.Access.Mode)
 	cfg.Access.CLI = l.cliSignIn(cfg.Access.Mode, cfg.Access.SignIn, cfg.PublicHost)
 	cfg.Agents = l.agents(cfg)
+	cfg.WAG = l.wag(cfg)
 	cfg.ClientAddressLog = l.clientAddressLog()
 	cfg.Webhook = l.webhook()
 	cfg.LogSearchURL = l.logSearchURL()
