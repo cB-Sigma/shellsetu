@@ -118,6 +118,7 @@ nav:
           - Tailscale: integrations/mesh/tailscale.md
           - NetBird: integrations/mesh/netbird.md
       - Backstage: integrations/backstage.md
+      - External policy (AuthZEN / OPA): integrations/policy.md
       - Logs and SIEM: integrations/logs-siem.md
       - Webhooks: integrations/webhooks.md
   - Terminal & AI agents:

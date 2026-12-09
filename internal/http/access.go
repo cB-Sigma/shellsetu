@@ -24,6 +24,7 @@ import (
 	"github.com/cb-sigma/shellsetu/internal/certs"
 	"github.com/cb-sigma/shellsetu/internal/mesh"
 	"github.com/cb-sigma/shellsetu/internal/oidc"
+	"github.com/cb-sigma/shellsetu/internal/policy"
 	"github.com/cb-sigma/shellsetu/pkg/respond"
 )
 
@@ -142,6 +143,9 @@ type Access struct {
 	// GatewaySigns: the wag-gateway signs agents' and people via clients' certificates (WAG_GATEWAY_SSH_SIGN), so
 	// those paths exist although Certificates, the people's own, may not.
 	GatewaySigns bool
+	// Policy, when set, is the external policy decision point (POLICY_DECISION_POINT): asked, after every rule of the
+	// relay's own, before a ticket is issued or a certificate signed, for people, agents and people via clients.
+	Policy *policy.Point
 
 	tickets ticketBox
 	// signings bounds how often one person has a certificate signed; issued remembers what was signed for whom.
@@ -685,6 +689,10 @@ func (r *Relay) issueTicket(w http.ResponseWriter, req *http.Request) {
 	claim.verified = r.access.issued.vouches(claim, who, time.Now())
 	held, ok := r.ticketTarget(w, req, &who, ticketAsk{targetID: body.Target, port: port, kind: kind})
 	if !ok {
+		return
+	}
+	// The external policy last: it can only narrow what the relay's own rules and the access service allowed.
+	if _, ok := r.policyAllows(w, req, r.connectAsk(who, kind, held)); !ok {
 		return
 	}
 	held.person, held.certificate = who, claim

@@ -147,6 +147,35 @@ the authorization server and the relay issues no access token.
   so the gateway's `ssh_principals` are the real bound. Pin its CA (`WAG_GATEWAY_SSH_CA_KEY`) and keep those
   principals as tight as the mapping.
 
+## External policy (AuthZEN / OPA)
+
+With `POLICY_DECISION_POINT` ([External policy (AuthZEN / OPA)](../integrations/policy.md)) an external policy
+decision point is asked before a token is issued, a session started or a certificate signed.
+
+- **It can only narrow.** It is asked after every rule of the relay's own; anything but the JSON literal `true` is a
+  refusal, and so is every failure to get an answer (a timeout, another status, a redirect, which is never followed,
+  an answer over 64 KiB or malformed). Only yeses are remembered, for at most 60 s.
+- **A refused grant is not spent.** At the token endpoint the point is asked before the grant's `jti` is recorded.
+- **What it learns.** Who (an agent's relay name; a person as an HMAC-SHA256 of their user ID under a key the relay
+  holds, unless `POLICY_SUBJECT=plain` is chosen, and never an e-mail address unless that is chosen too), what, on
+  which server, issuer or resource, and when. Never a token, grant or key. A point that is told plain IDs, or holds
+  the subject key, can tell who is who: run it with the same care as the relay's log store.
+- **Its settings fail closed.** Once `POLICY_DECISION_POINT` is set, a `POLICY_*` setting that cannot be used is an
+  ERROR, and everything the point gates is refused until it is fixed: a relay never runs without the point it was
+  told to ask.
+- **What it sees is what is dialled.** A personal connection is asked about by the address and port the relay dials,
+  written one way whatever the request spelled, and every session is asked about with its port.
+- **With Vault or OpenBao, `issue_certificate` is advisory** unless Vault is reachable only through the relay: the
+  page can sign with Vault directly (until the relay reaches Vault, or when it answers `issuer_unavailable`), and
+  anyone who can reach Vault can too. Keep Vault's signing path reachable only from the relay, and rely on `connect`,
+  which every session through the relay is asked about.
+- **Bounded.** At most 64 questions at once, and 4 about any one subject (one more is refused, never queued), so one
+  subject cannot make the point busy for the others; identical questions at once are asked once. Refusals count
+  against a person's signings like certificates; only the point's own failures do not.
+- **Rules must cover personal connections.** A personal connection is asked about as `addr:<address>`: a rule that
+  names only server IDs does not cover it.
+- **Without sign-in, closed.** `POLICY_DECISION_POINT` without sign-in refuses every session (503).
+
 ## What is not the relay's job
 
 - **What a person may do on a server.** That is the server account and its sudo rules. A certificate's principals

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,6 +149,9 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	if !r.certificatePolicyAllows(w, req, who, kind, service.Name(), request, now) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), signingWait)
 	defer cancel()
 	certificate, err := service.Sign(ctx, request)
@@ -170,6 +174,19 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 		Success: true, Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(certificate))),
 		Serial: issued.serial, ValidBefore: validBefore,
 	})
+}
+
+// certificatePolicyAllows asks the external policy about request's certificate from issuer (policyAllows); the signing
+// was counted at counted. When it refuses it has answered, and nothing was signed: when the point could not answer for
+// a reason of its own (a timeout, a failure), that does not use up the person's signings; a no or busy (their own
+// asking) does, so that refusals cannot be asked for faster than certificates.
+func (r *Relay) certificatePolicyAllows(w http.ResponseWriter, req *http.Request, who accessapi.Person, kind sessionKind, issuer string,
+	request certs.Request, counted time.Time) bool {
+	decision, ok := r.policyAllows(w, req, r.certificateAsk(req.Context(), who, kind, issuer, request))
+	if !ok && decision.NotTheCallers() {
+		r.access.signings.release(who.Email, counted)
+	}
+	return ok
 }
 
 // certificateAsk is what a request to sign carries: the public key, the principals it asks for (only the local CA
@@ -290,6 +307,16 @@ func (l *signingLimit) allow(user string, now time.Time) bool {
 	}
 	l.recent[user] = append(kept, now)
 	return true
+}
+
+// release takes back the signing counted for user at at: one the external policy then refused, which signed nothing.
+func (l *signingLimit) release(user string, at time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	times := l.recent[user]
+	if i := slices.Index(times, at); i >= 0 {
+		l.recent[user] = slices.Delete(times, i, i+1)
+	}
 }
 
 func (l *signingLimit) forgetStaleLocked(now time.Time) {

@@ -55,6 +55,9 @@ type Deps struct {
 	// WAG is the authorization server for agents that present a Workload Authorization Grant (internal/agentauth,
 	// config.WAG). Nil, the default: its token endpoint, metadata and key set do not exist.
 	WAG *agentauth.Authority
+	// PolicyWithoutSignIn: POLICY_DECISION_POINT is set but there is no sign-in to ask the point about (config.Policy
+	// is then Broken). It fails closed: every session is refused with 503 policy_unavailable, never let through.
+	PolicyWithoutSignIn bool
 }
 
 // post starts the pattern of a POST route.
@@ -85,6 +88,7 @@ func NewRouter(deps Deps) http.Handler {
 	deps.Keychain = deps.Keychain.checkedFor(deps.PublicHost)
 	deps.Relay.keychain = deps.Keychain
 	deps.Relay.wag = deps.WAG
+	deps.Relay.policyWithoutSignIn = deps.PolicyWithoutSignIn
 	if deps.Events != nil {
 		deps.Relay.events = deps.Events
 	}

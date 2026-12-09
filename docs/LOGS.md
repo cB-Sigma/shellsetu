@@ -319,7 +319,7 @@ many in a minute (429) are not logged.
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `error` | string | no | the OAuth error: `invalid_grant`, `invalid_target`, `invalid_scope`, `invalid_request`, `unsupported_grant_type`, `temporarily_unavailable` or `server_error` |
-| `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`, `agent_not_mapped` (a good grant that matches no agent of `WAG_CONFIG`, or several: the administrator must map it); `request_invalid` for a request refused before its grant was looked at (not a form, a query string, a parameter repeated or missing, another grant type, a grant too large); `internal` when it is none of them |
+| `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`, `agent_not_mapped` (a good grant that matches no agent of `WAG_CONFIG`, or several: the administrator must map it); `policy_denied` and `policy_unavailable` when the external policy said no or could not be asked (the grant is not spent); `request_invalid` for a request refused before its grant was looked at (not a form, a query string, a parameter repeated or missing, another grant type, a grant too large); `internal` when it is none of them |
 | `actor` | string | no | who must act to fix it: `platform` (the agent's), `administrator` (this relay's), or empty |
 | `cause` | string | no | detail for the operator; never the grant |
 | `registration` | string | no | *(`agent_not_mapped` only)* the registration whose grant it was |
@@ -327,6 +327,7 @@ many in a minute (429) are not logged.
 | `sub` | string | no | *(`agent_not_mapped` only)* the grant's subject |
 | `workspace` | string | no | *(`agent_not_mapped` only)* the grant's workspace, when it names one |
 | `tenant` | string | no | *(`agent_not_mapped` only)* the grant's tenant (the platform's customer) |
+| `agent_name` | string | no | *(`policy_denied` and `policy_unavailable` only)* the agent of the relay's the grant maps to |
 
 ### `a WAG was accepted but no access token could be signed`
 
@@ -389,7 +390,7 @@ assertion or a grant.
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `error` | string | no | the OAuth error: `invalid_client` (401), `invalid_grant`, `invalid_target`, `invalid_scope`, `invalid_request`, `temporarily_unavailable` or `server_error` |
-| `reason` | string | no | the refusal code: one of the ID-JAG troubleshooting table's (GUIDE.md), e.g. `client_auth_required`, `client_secret_invalid`, `client_assertion_replay`, `user_unknown`, `idjag_off` |
+| `reason` | string | no | the refusal code: one of the ID-JAG troubleshooting table's (GUIDE.md), e.g. `client_auth_required`, `client_secret_invalid`, `client_assertion_replay`, `user_unknown`, `idjag_off`, `policy_denied`, `policy_unavailable` |
 | `actor` | string | no | who must act to fix it: `client`, `platform` (the client's or the identity provider's side), `administrator` (this relay's), or empty |
 | `client_id` | string | no | the client the request named (Basic user or `client_id`), not yet authenticated when refused for that |
 | `cause` | string | no | detail for the operator: what the client is not told (every client authentication failure answers `client authentication failed`) |
@@ -475,6 +476,59 @@ OpenBao or step-ca stop. Give the relay a login key of its own.
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `kid` | string | no | the login key's ID |
+
+## External policy (AuthZEN / OPA)
+
+With `POLICY_DECISION_POINT` set ([External policy (AuthZEN / OPA)](GUIDE.md#external-policy-authzen--opa)) the relay
+asks a policy decision point before it issues an access token (WAG, ID-JAG), starts a session (a ticket) or signs a
+certificate, after its own rules have allowed it. One line per decision; a refusal also shows in the answer
+(`policy_denied`, `policy_unavailable`) and, at the token endpoint, in `WAG refused` or `ID-JAG refused`.
+
+### `the external policy is on: it is asked before tokens, sessions and certificates`
+
+INFO, at startup. Never the token or the subject key.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `protocol` | string | no | `authzen` or `opa` |
+| `url` | string | no | where decisions are asked for: the AuthZEN evaluation endpoint, or OPA's `/v1/data/<path>` |
+| `timeout` | string | no | `POLICY_TIMEOUT` |
+| `cache_ttl` | string | no | `POLICY_CACHE_TTL` (`0s`: no yes is remembered) |
+| `subjects` | string | no | `hmac` (people are named by an HMAC of their user ID) or `plain` (`POLICY_SUBJECT=plain`) |
+| `plain_emails` | boolean | no | `POLICY_SUBJECT_EMAILS=on`: a plain user ID that reads as an e-mail address is sent too |
+| `authenticated` | boolean | no | a bearer token is sent (`POLICY_TOKEN_FILE`) |
+
+### `the external policy is misconfigured: every token, session and certificate is refused until the settings are fixed`
+
+ERROR, at startup. `POLICY_DECISION_POINT` is set but a `POLICY_*` setting cannot be used (each problem is a warning
+of its own, ending `the external policy refuses every token, session and certificate until it is fixed`). The policy
+fails closed: every decision is `reason=misconfigured`, answered 503.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `protocol` | string | no | `authzen` or `opa`, when it could be read |
+| `problems` | integer | no | how many settings cannot be used |
+
+### `policy decision`
+
+INFO for a refusal; DEBUG for a yes (asked or remembered). The relay's question and the point's answer, in short. A
+refusal answers 403 `policy_denied` (a no, an undefined result, not a boolean, or a plain subject that reads as an
+e-mail address), and no answer 503 `policy_unavailable`; at the token endpoint, 400 `invalid_grant` and 503
+`temporarily_unavailable`, the grant unspent either way. The point is asked before the replay check, so a grant
+presented again after it was spent may write a `policy decision` line before its `WAG refused` or `ID-JAG refused`
+line with `reason=replay`.
+
+| Field | Type | Personal data | Meaning |
+| --- | --- | --- | --- |
+| `subject_type` | string | no | `agent`, `user` or `user_via_client` |
+| `subject` | string | yes | the subject ID as sent: `wag:<name>` for an agent; for a person `hmac:<hex>` (pseudonymous: whoever holds the key can tell who it is), or their user ID with `POLICY_SUBJECT=plain`; empty when a plain ID that reads as an e-mail address was not sent |
+| `action` | string | no | `issue_token`, `connect` or `issue_certificate` |
+| `resource_type` | string | no | `mcp_resource`, `target` or `certificate_issuer` |
+| `resource` | string | yes | the resource's ID: the token's resource, the server's ID, a personal connection's address as the relay dials it (`addr:192.0.2.10`, `addr:[2001:db8::1]:2222`: an address the person typed), or the issuer's name |
+| `outcome` | string | no | `allow`, `deny` or `error` |
+| `reason` | string | no | `allowed`, `cached` (a yes remembered); `denied`, `undefined` (OPA: no rule gave a result), `not_boolean`, `subject_email` (deny); `timeout`, `unreachable`, `status` (not exactly 200), `redirect` (never followed), `oversize` (over 64 KiB), `malformed` (not one JSON object, no `decision`, `decision` or `result` named twice, or another `X-Request-ID` echoed), `busy` (64 questions already being asked, or 4 about this subject: not asked), `misconfigured` (the settings cannot be used: not asked) (error) |
+| `duration_ms` | integer | no | how long the decision took |
+| `request_id` | string | no | the `X-Request-ID` sent, to find the decision in the point's own log (the same for identical questions asked at once, which are asked once); empty for a remembered yes, a subject not sent, `busy` or `misconfigured` |
 
 ## The remote MCP service
 

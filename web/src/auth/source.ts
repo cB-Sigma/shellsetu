@@ -32,6 +32,8 @@ export class CertificateError extends Error {
 	constructor(
 		readonly status: number,
 		message: string,
+		/** The relay's refusal code, when it gave one. */
+		readonly code = "",
 	) {
 		super(message);
 	}
@@ -66,6 +68,9 @@ export function vaultDirect(settings: CertificateSettings, parts: VaultParts): C
 	};
 }
 
+/** The relay's refusal when it cannot reach the issuer: the one refusal the page may sign around, with Vault. */
+const ISSUER_UNAVAILABLE = "issuer_unavailable";
+
 const ISSUER_NAMES: Record<RelayParts["issuer"], string> = { vault: "Vault", openbao: "OpenBao", "step-ca": "step-ca", local: "this service's own CA" };
 
 function issuerName(issuer: RelayParts["issuer"]): string {
@@ -77,7 +82,7 @@ function refusalText(status: number, body: Record<string, unknown> | null, issue
 	const text = (name: string) => (typeof body?.[name] === "string" ? (body[name] as string) : "");
 	if (status === 403 && text("code") === "certificate_refused") return `The certificate service refused: ${text("reason") || "no reason given"}`;
 	if (status === 429) return "Too many certificates were asked for in the last minute. Try again in a minute.";
-	if (status === 503 && text("code") === "issuer_unavailable") return `The certificate service (${issuerName(issuer)}) can't be reached by this service right now, so no certificate can be issued. Try again shortly.`;
+	if (status === 503 && text("code") === ISSUER_UNAVAILABLE) return `The certificate service (${issuerName(issuer)}) can't be reached by this service right now, so no certificate can be issued. Try again shortly.`;
 	return text("message") || `The certificate could not be obtained (${status}).`;
 }
 
@@ -98,14 +103,18 @@ async function relayRequest(publicKey: string, token: string, parts: RelayParts)
 	const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
 	if (!response.ok) {
 		if (response.status === 401) parts.unauthorized();
-		throw new CertificateError(response.status, refusalText(response.status, body, parts.issuer));
+		throw new CertificateError(response.status, refusalText(response.status, body, parts.issuer), typeof body?.code === "string" ? body.code : "");
 	}
 	const certificate = typeof body?.certificate === "string" ? body.certificate.trim() : "";
 	if (!certificate) throw new CertificateError(502, "This service answered without a certificate.");
 	return certificate;
 }
 
-/** The relay signs; with Vault, a 503 (the relay lost Vault since the settings were read) is signed from the browser. */
+/**
+ * The relay signs; with Vault, a 503 issuer_unavailable (the relay lost Vault since the settings were read) is signed
+ * from the browser. Any other refusal stands: a 503 policy_unavailable (the external policy cannot be asked) must not
+ * become a certificate from Vault that the policy never saw.
+ */
 export function relayWithFallback(parts: RelayParts, browser: CertificateSource): CertificateSource {
 	return {
 		kind: "relay",
@@ -114,7 +123,7 @@ export function relayWithFallback(parts: RelayParts, browser: CertificateSource)
 			try {
 				return await relayRequest(publicKey, token, parts);
 			} catch (error) {
-				if (error instanceof CertificateError && error.status === 503) return browser.sign(publicKey, token);
+				if (error instanceof CertificateError && error.status === 503 && error.code === ISSUER_UNAVAILABLE) return browser.sign(publicKey, token);
 				throw error;
 			}
 		},

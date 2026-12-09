@@ -85,11 +85,9 @@ func run(ctx context.Context, environ []string, out io.Writer, onListen func(net
 		targets = append(targets, httpapi.Target{ID: target.Name, Name: target.Name, Host: target.Host, Port: target.Port})
 	}
 	deps.Relay = httpapi.NewRelay(logger, targets, cfg.RelayMaxSessions, nil)
-	deps.Access = newAccess(ctx, logger, cfg.Access)
+	accessDeps(ctx, logger, cfg, &deps)
 	deps.Assist = newAssist(logger, cfg.Assist, cfg.Access.Mode)
 	deps.TrustedProxies = cfg.Access.TrustedProxies
-	agentPolicy(logger, cfg, deps.Access)
-	deps.WAG = agentAuthority(ctx, logger, cfg, deps.Access)
 	if cfg.Personal.Mode == config.PersonalRestricted {
 		deps.PersonalNetworks = cfg.Personal.Networks
 		logger.Info("personal connections are on: people may connect to addresses that are not listed servers",

@@ -18,6 +18,7 @@ import (
 
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/config"
+	httpapi "github.com/cb-sigma/shellsetu/internal/http"
 )
 
 func TestTheCertificatePathForPeopleViaClientsFollowsThePersonPolicy(t *testing.T) {
@@ -117,5 +118,34 @@ func TestTheGatewaysCertificatesLiveNoLongerThanTheRelaysOwn(t *testing.T) {
 	cfg.Access.LocalCA = &config.LocalCA{TTL: time.Hour}
 	if options := gatewaySSHOptions(cfg); options.MaxLifetime != time.Hour {
 		t.Errorf("with LOCAL_CA_TTL=1h: %v", options.MaxLifetime)
+	}
+}
+
+func TestThePolicyIsSetOnlyOnASignIn(t *testing.T) {
+	cfg := &config.Policy{Protocol: config.PolicyAuthZEN, URL: "https://pdp.example.com" + config.AuthZENEvaluationPath, Timeout: time.Second,
+		SubjectKey: []byte(strings.Repeat("k", config.MinPolicySubjectKey))}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	access := &httpapi.Access{}
+	if point, closed := newPolicy(logger, cfg, access); point == nil || closed || access.Policy != point || !strings.Contains(logs.String(), "subjects=hmac") ||
+		strings.Contains(logs.String(), strings.Repeat("k", config.MinPolicySubjectKey)) {
+		t.Errorf("with sign-in: %v %s", point, logs.String())
+	}
+	// Without sign-in: no point, and every session refused (closed), with an ERROR.
+	logs.Reset()
+	if point, closed := newPolicy(logger, cfg, nil); point != nil || !closed || !strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("no sign-in: %v %v %s", point, closed, logs.String())
+	}
+	if point, closed := newPolicy(logger, cfg, &httpapi.Access{Broken: true}); point != nil || closed {
+		t.Error("a broken sign-in: a policy")
+	}
+	if point, closed := newPolicy(logger, nil, &httpapi.Access{}); point != nil || closed {
+		t.Error("a policy without settings")
+	}
+	broken := &config.Policy{Protocol: config.PolicyOPA, Broken: true, Problems: []string{"POLICY_TIMEOUT"}}
+	logs.Reset()
+	if point, _ := newPolicy(logger, broken, access); point == nil || access.Policy != point || !strings.Contains(logs.String(), "level=ERROR") ||
+		!strings.Contains(logs.String(), "the external policy is misconfigured") {
+		t.Errorf("broken settings: %v %s", point, logs.String())
 	}
 }
