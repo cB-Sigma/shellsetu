@@ -144,7 +144,7 @@ INFO. The relay's agent policy refused a ticket, a WebSocket or a certificate fo
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `reason` | string | no | `agent_access_off` (403), `agent_target_not_allowed` (403: not in `AGENT_TARGETS`), `agent_network_not_allowed` (403: outside `AGENT_ALLOWED_NETWORKS`), `agent_limit` (429: sessions at once, tickets or certificates per minute), `agent_access_policy_required` (403: an access service is configured and `AGENT_REQUIRE_ACCESS_POLICY` is on, or, for an agent of the relay's (WAG), configured at all), `agent_certificates_off` (403: no certificate is signed for an agent, or, with WAG's agents' path, none for an agent of the agent app) `agent_not_allowed` (403: an agent of the relay's asked for something only a person may have, such as the AI suggestions), `via_client_not_allowed` (403: a person acting through a client asked for what needs the person themselves: a personal connection, the AI suggestions, or anything where the mesh checks their device) or `client_certificates_off` (403: no certificate path for people acting through a client) |
+| `reason` | string | no | `agent_access_off` (403), `agent_target_not_allowed` (403: not in `AGENT_TARGETS`), `agent_network_not_allowed` (403: outside `AGENT_ALLOWED_NETWORKS`), `agent_limit` (429: sessions at once, tickets or certificates per minute), `agent_access_policy_required` (403: an access service is configured and `AGENT_REQUIRE_ACCESS_POLICY` is on, or, for an agent of the relay's (WAG), configured at all), `agent_certificates_off` (403: no certificate is signed for an agent, or, with WAG's agents' path, none for an agent of the agent app), `agent_not_allowed` (403: an agent of the relay's asked for something only a person may have, such as the AI suggestions), `via_client_not_allowed` (403: a person acting through a client asked for what needs the person themselves: a personal connection, the AI suggestions, or anything where the mesh checks their device) or `client_certificates_off` (403: no certificate path for people acting through a client) |
 | `subject` | string | yes | *(when the token names one)* the person's stable ID at the issuer (`oid` at Entra ID, `sub` elsewhere), which the limits are kept per |
 | `user` | string | yes | who asked |
 | `via_client` | string | no | *(a person acting through a client: ID-JAG)* the client's ID |
@@ -391,7 +391,7 @@ assertion or a grant.
 | `reason` | string | no | the refusal code: one of the ID-JAG troubleshooting table's (GUIDE.md), e.g. `client_auth_required`, `client_secret_invalid`, `client_assertion_replay`, `user_unknown`, `idjag_off` |
 | `actor` | string | no | who must act to fix it: `client`, `platform` (the client's or the identity provider's side), `administrator` (this relay's), or empty |
 | `client_id` | string | no | the client the request named (Basic user or `client_id`), not yet authenticated when refused for that |
-| `cause` | string | no | detail for the operator |
+| `cause` | string | no | detail for the operator: what the client is not told (every client authentication failure answers `client authentication failed`) |
 
 ### `certificates of people acting through a client are signed on a path of their own`
 
@@ -401,6 +401,7 @@ INFO, at startup.
 | --- | --- | --- | --- |
 | `issuer` | string | no | `vault`, `openbao`, `step-ca` or `local` |
 | `principals` | string | no | the principals the relay's login token names (Vault, OpenBao, step-ca); empty with `local`, whose person policy decides |
+| `audience` | string | no | `IDJAG_ISSUER_AUDIENCE`: the login token's audience, which picks the role (Vault, OpenBao) or the provisioner (step-ca); empty with `local` |
 
 ### `certificates of people acting through a client are off: the person policy names no principals`
 
@@ -811,7 +812,7 @@ INFO, at startup.
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
 | `addr` | string | no | step-ca's address |
-| `provisioner` | string | no | `STEP_CA_PROVISIONER` |
+| `people_provisioner` | string | no | `STEP_CA_PROVISIONER`, the name given to the people's provisioner, for the log only: step-ca picks the provisioner by the token's issuer and audience (the people's by their sign-in's; the agents' by `WAG_ISSUER_AUDIENCE` and people via clients' by `IDJAG_ISSUER_AUDIENCE`, named in their own lines) |
 
 ### `certificates are signed by the relay's own CA`
 

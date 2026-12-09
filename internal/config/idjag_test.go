@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -90,6 +91,10 @@ func TestBadIDJAGSettingsTurnIDJAGOffButNotWAG(t *testing.T) {
 		"a plain secret": {func(d map[string]any) {
 			d["clients"] = []any{map[string]any{"client_id": "basic-app", "auth": ClientAuthSecretBasic, "secret_hash": testIDJAGSecret}}
 		}, "not an Argon2id PHC string"},
+		"a hash over the bounds": {func(d map[string]any) {
+			hash, _ := secrethash.Hash(testIDJAGSecret)
+			d["clients"] = []any{map[string]any{"client_id": "basic-app", "auth": ClientAuthSecretBasic, "secret_hash": strings.Replace(hash, "m=19456", "m=1048576", 1)}}
+		}, "not an Argon2id PHC string"},
 		"two key sources": {func(d map[string]any) {
 			d["clients"] = []any{map[string]any{"client_id": "key-app", "auth": ClientAuthPrivateKeyJWT, "jwks_uri": "https://app.example.test/jwks.json", "jwks": map[string]any{"keys": []any{}}}}
 		}, "not exactly one of jwks"},
@@ -121,6 +126,16 @@ func TestBadIDJAGSettingsTurnIDJAGOffButNotWAG(t *testing.T) {
 		"a tenant on a single-tenant registration": {func(d map[string]any) {
 			d["links"] = []any{map[string]any{"registration": "corp", "tenant": "t1", "sub": "u-ada", "user": "ada"}}
 		}, "tenant that is not its registration's"},
+		"a link to an agent's lookalike": {func(d map[string]any) {
+			d["links"] = []any{map[string]any{"registration": "corp", "sub": "u-ada", "user": "\uff57ag:deploy"}}
+		}, "no person's user name"},
+		"a link to a name with a format character": {func(d map[string]any) {
+			d["links"] = []any{map[string]any{"registration": "corp", "sub": "u-ada", "user": "\u200bwag:deploy"}}
+		}, "no person's user name"},
+		"a multi-tenant link without a tenant": {func(d map[string]any) {
+			registration := d["registrations"].([]any)[0].(map[string]any)
+			registration["multi_tenant"], registration["tenant"] = true, "t-1"
+		}, "without a tenant"},
 		"a link twice": {func(d map[string]any) {
 			link := map[string]any{"registration": "corp", "sub": "u-ada", "user": "ada"}
 			d["links"] = []any{link, link}
@@ -182,5 +197,32 @@ func TestThePersonViaClientLoginAudienceIsItsOwn(t *testing.T) {
 		if people != nil || w == nil || !strings.Contains(warnings, change.want) {
 			t.Errorf("%s: %+v %q", name, people, warnings)
 		}
+	}
+}
+
+func TestEmailLinksArePlainASCII(t *testing.T) {
+	withEmails := func(emails ...string) map[string]any {
+		document := idjagDocument(t)
+		document["registrations"].([]any)[0].(map[string]any)["trust_email"] = true
+		var links []any
+		for i, email := range emails {
+			links = append(links, map[string]any{"registration": "corp", "by_email": true, "email": email, "user": fmt.Sprintf("user-%d", i)})
+		}
+		document["links"] = links
+		return document
+	}
+	for name, email := range map[string]string{"the Kelvin sign": "\u212Aate@example.com", "the long s": "\u017Fam@example.com"} {
+		if people, _, warnings := idjagWarning(idjagEnv(t, withEmails(email), nil)); people != nil || !strings.Contains(warnings, "not plain ASCII") {
+			t.Errorf("%s: %+v %q", name, people, warnings)
+		}
+	}
+	if people, _, warnings := idjagWarning(idjagEnv(t, withEmails("Kate@Example.com", "kate@example.COM"), nil)); people != nil || !strings.Contains(warnings, "twice") {
+		t.Errorf("one address twice in two cases: %+v %q", people, warnings)
+	}
+	if people, _, _ := idjagWarning(idjagEnv(t, withEmails("Kate@Example.com"), nil)); people == nil || people.Links[0].Email != "kate@example.com" {
+		t.Errorf("kept as %+v", people)
+	}
+	if key, ok := EmailKey("K\u212A@example.com"); ok || key != "" {
+		t.Errorf("EmailKey took a Kelvin sign: %q", key)
 	}
 }

@@ -16,16 +16,17 @@ import (
 )
 
 // The parameters Hash uses (OWASP's minimum for Argon2id), and the bounds Parse accepts: below them a hash is too
-// cheap to guess against, above them one check would cost the relay too much.
+// cheap to guess against, above them one check would cost the relay too much (at most 64 MiB, four passes and four
+// lanes: a request names a client, and any client's check runs for anyone who asks).
 const (
 	DefaultMemory  = 19456
 	DefaultTime    = 2
 	DefaultThreads = 1
 	minMemory      = 19456
-	maxMemory      = 1 << 20
+	maxMemory      = 64 << 10
 	minTime        = 2
-	maxTime        = 10
-	maxThreads     = 16
+	maxTime        = 4
+	maxThreads     = 4
 	saltBytes      = 16
 	keyBytes       = 32
 	// MinSecretLength is the shortest secret Hash takes.
@@ -93,4 +94,21 @@ func (h *Hashed) within(threads uint32, salt, sum int) bool {
 func (h *Hashed) Matches(secret string) bool {
 	sum := argon2.IDKey([]byte(secret), h.salt, h.time, h.memory, h.threads, uint32(len(h.sum)))
 	return subtle.ConstantTimeCompare(sum, h.sum) == 1
+}
+
+// Placeholder is a hash that no secret matches, as costly to check as the costliest of hashes (Hash's parameters at
+// least): what an unknown client's secret is checked against, so that the time taken does not tell which clients
+// exist.
+func Placeholder(hashes ...*Hashed) *Hashed {
+	h := &Hashed{memory: DefaultMemory, time: DefaultTime, threads: DefaultThreads, salt: make([]byte, saltBytes), sum: make([]byte, keyBytes)}
+	for _, other := range hashes {
+		if other == nil {
+			continue
+		}
+		h.memory, h.time, h.threads = max(h.memory, other.memory), max(h.time, other.time), max(h.threads, other.threads)
+	}
+	// A random sum: no secret's hash is it, short of breaking Argon2id.
+	_, _ = rand.Read(h.salt)
+	_, _ = rand.Read(h.sum)
+	return h
 }

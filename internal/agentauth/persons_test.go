@@ -316,3 +316,75 @@ func TestThePathForPeopleViaClientsSignsOnlyForTheTokensPersonAndClient(t *testi
 		t.Error("a certificate for principals the policy does not give was passed on")
 	}
 }
+
+func TestEmailLinksMatchOnlyTheSameASCIIAddress(t *testing.T) {
+	w := newPersonWorld(t, nil)
+	a := w.with(t, func(settings *config.IDJAG) {
+		registration, _ := json.Marshal(map[string]any{"id": "corp", "issuer": testIdP, "jwks": w.idp.JWKS(), "policy": map[string]any{}, "trust_email": true})
+		settings.Registrations = []json.RawMessage{registration}
+		settings.Links = []config.IDJAGLink{{Registration: "corp", ByEmail: true, Email: "kate.sam@example.com", User: "kate"}}
+	})
+	grantFor := func(email string) PersonRequest {
+		return basicRequest(w.grant(t, "u-other", testBasicApp, idjag.WithEmail(email), idjag.WithClaims(map[string]any{"email_verified": true})), testSecret)
+	}
+	token, err := a.ExchangeForPerson(context.Background(), grantFor("KATE.Sam@Example.COM"))
+	if err != nil {
+		t.Fatalf("ASCII case: %v", err)
+	}
+	if person, err := a.VerifyPersonToken(token.AccessToken); err != nil || person.User != "kate" {
+		t.Errorf("%+v %v", person, err)
+	}
+	for name, email := range map[string]string{"the Kelvin sign": "Kate.sam@example.com", "the long s": "kate.ſam@example.com"} {
+		refusedWith(t, a, name, grantFor(email), idjag.ReasonUserUnknown)
+	}
+}
+
+func TestEveryClientAuthenticationFailureSaysTheSame(t *testing.T) {
+	w := newPersonWorld(t, nil)
+	unknown := basicRequest(w.grant(t, "u-ada", testBasicApp), testSecret)
+	unknown.BasicUser = "no-such-app"
+	wrongMethod := basicRequest(w.grant(t, "u-ada", testKeyApp), testSecret)
+	wrongMethod.BasicUser = testKeyApp
+	badAssertion := w.keyRequest(t, w.grant(t, "u-ada", testKeyApp))
+	badAssertion.Form.Set("client_assertion", badAssertion.Form.Get("client_assertion")[:20]+"x.y.z")
+	noAuth := PersonRequest{Assertion: w.grant(t, "u-ada", testKeyApp), Form: url.Values{"client_id": {testKeyApp}}, Resource: testResource}
+	refusedWith(t, w.authority, "client_id in the form but no authentication", noAuth, idjag.ReasonClientAuthRequired)
+	noAuth.Assertion = w.grant(t, "u-ada", testKeyApp)
+	for name, request := range map[string]PersonRequest{
+		"an unknown client": unknown, "a wrong secret": basicRequest(w.grant(t, "u-ada", testBasicApp), testSecret+"x"),
+		"the wrong method": wrongMethod, "a bad assertion": badAssertion, "client_id without authentication": noAuth,
+	} {
+		_, err := w.authority.ExchangeForPerson(context.Background(), request)
+		refusal := wag.AsError(err)
+		if refusal == nil || refusal.Code != wag.CodeInvalidClient || refusal.ErrorDescription() != "client authentication failed (the client must correct the request)" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestSecretChecksAreBoundedNotQueued(t *testing.T) {
+	w := newPersonWorld(t, nil)
+	checks := w.authority.persons.checks
+	for i := 0; i < cap(checks); i++ {
+		checks <- struct{}{}
+	}
+	_, err := w.authority.ExchangeForPerson(context.Background(), basicRequest(w.grant(t, "u-ada", testBasicApp), testSecret))
+	if refusal := wag.AsError(err); refusal == nil || refusal.Reason != ReasonClientAuthBusy || refusal.StatusCode() != 503 {
+		t.Fatalf("all checks busy: %v", err)
+	}
+	<-checks
+	if _, err := w.authority.ExchangeForPerson(context.Background(), basicRequest(w.grant(t, "u-ada", testBasicApp), testSecret)); err != nil {
+		t.Errorf("a check free: %v", err)
+	}
+}
+
+func TestTheAccessTokenNeverOutlivesTheGrant(t *testing.T) {
+	w := newPersonWorld(t, nil)
+	short := basicRequest(w.grant(t, "u-ada", testBasicApp, idjag.WithTTL(20*time.Second)), testSecret)
+	token, err := w.authority.ExchangeForPerson(context.Background(), short)
+	if err != nil || token.ExpiresIn > 20 || token.ExpiresIn <= 0 {
+		t.Errorf("a grant with 20 s left: %d %v", token.ExpiresIn, err)
+	}
+	spent := basicRequest(w.grant(t, "u-ada", testBasicApp, idjag.WithNow(time.Now().Add(-70*time.Second)), idjag.WithTTL(time.Minute)), testSecret)
+	refusedWith(t, w.authority, "a grant that expired within the clock skew", spent, wag.ReasonExpired)
+}

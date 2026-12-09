@@ -8,11 +8,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/cB-Sigma/oauth-wag/go/cimd"
 	wagconfig "github.com/cB-Sigma/oauth-wag/go/config"
 	"github.com/cB-Sigma/oauth-wag/go/idjag"
 	"github.com/cB-Sigma/oauth-wag/go/replay"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/cb-sigma/shellsetu/internal/secrethash"
 )
@@ -339,7 +341,9 @@ func idjagLinks(raw []json.RawMessage, registrations map[string]registrationFact
 		if problem := linkProblem(link, registrations); problem != "" {
 			return nil, problem
 		}
-		key := IDJAGLink{Registration: link.Registration, Tenant: link.Tenant, Subject: link.Subject, ByEmail: link.ByEmail, Email: strings.ToLower(link.Email)}
+		// An email is kept as its ASCII lowercase, the form it is compared in (EmailKey).
+		link.Email, _ = EmailKey(link.Email)
+		key := IDJAGLink{Registration: link.Registration, Tenant: link.Tenant, Subject: link.Subject, ByEmail: link.ByEmail, Email: link.Email}
 		if seen[key] {
 			return nil, fmt.Sprintf("links one user of registration %q twice", link.Registration)
 		}
@@ -355,10 +359,14 @@ func linkProblem(link IDJAGLink, registrations map[string]registrationFacts) str
 	switch {
 	case !known:
 		return fmt.Sprintf("has a link for registration %q, which is not listed", link.Registration)
-	case link.User == "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(link.User)), "wag:"):
+	case link.User == "" || agentLookalike(link.User):
 		return fmt.Sprintf("has a link of registration %q to %q, which is no person's user name", link.Registration, link.User)
 	case link.Tenant != "" && (!facts.multiTenant || link.Tenant != facts.tenant):
 		return fmt.Sprintf("has a link of registration %q with a tenant that is not its registration's", link.Registration)
+	case link.Tenant == "" && facts.multiTenant:
+		return fmt.Sprintf("has a link of multi-tenant registration %q without a tenant, which would never match", link.Registration)
+	case link.ByEmail && !asciiEmail(link.Email):
+		return fmt.Sprintf("has a link of registration %q by an email that is not plain ASCII", link.Registration)
 	case link.ByEmail && (link.Email == "" || link.Subject != "" || !facts.trustEmail):
 		return fmt.Sprintf("has a link of registration %q by email that has no email, also a sub, or a registration without trust_email", link.Registration)
 	case !link.ByEmail && (link.Subject == "" || link.Email != ""):
@@ -392,4 +400,39 @@ func idjagCertificatesProblems(settings *IDJAG, cfg Config, problems *problemLis
 	if agents != nil && certs.VaultSignPath != "" && certs.VaultSignPath == agents.VaultSignPath {
 		problems.add("%s is WAG_VAULT_SSH_SIGN_PATH: people via a client have an SSH role of their own", keyIDJAGVaultSignPath)
 	}
+}
+
+// EmailKey is email as links compare it: ASCII letters lowercased, and nothing else folded, so that no Unicode
+// lookalike (the Kelvin sign for K, the long s for s) matches. ok is false for an email that is not plain ASCII,
+// which matches no link.
+func EmailKey(email string) (string, bool) {
+	if !asciiEmail(email) {
+		return "", false
+	}
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, email), true
+}
+
+// asciiEmail: email is printable ASCII, without spaces.
+func asciiEmail(email string) bool {
+	for i := 0; i < len(email); i++ {
+		if email[i] <= ' ' || email[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// agentLookalike: name reads as one of the relay's agents' names ("wag:…"), as the relay folds names: a format
+// character (zero-width, direction mark) passes for whatever it looks like, then NFKC, leading space dropped, case
+// ignored.
+func agentLookalike(name string) bool {
+	if strings.IndexFunc(name, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) >= 0 {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(norm.NFKC.String(name))), "wag:")
 }

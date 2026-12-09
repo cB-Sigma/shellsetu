@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -36,7 +38,14 @@ const (
 	ReasonClientAuthMethod wag.Reason = "client_auth_method"
 	// ReasonResourceNotRelays: the token would be for a resource that does not front the relay.
 	ReasonResourceNotRelays wag.Reason = "resource_not_relays"
+	// ReasonClientAuthBusy: as many client secrets as the relay checks at once are being checked (503).
+	ReasonClientAuthBusy wag.Reason = "client_auth_busy"
 )
+
+// clientAuthFailed is what a client is told whenever its authentication fails, whatever the cause (an unknown client,
+// a wrong secret or assertion, the wrong method), so that the answer tells nobody which clients exist; the log has
+// the reason and the detail.
+const clientAuthFailed = "client authentication failed"
 
 // basicRealm is the realm of the Basic challenge on a client authentication refusal.
 const basicRealm = `Basic realm="shellsetu"`
@@ -68,11 +77,11 @@ type persons struct {
 	byURL     *cimd.Authenticator
 	links     []config.IDJAGLink
 	resources []string
+	// unknown is what an unknown client's secret is checked against: as costly as the costliest configured hash.
+	unknown *secrethash.Hashed
+	// checks bounds the secret checks running at once (each takes up to 64 MiB): one per CPU.
+	checks chan struct{}
 }
-
-// unknownSecret stands in for the secret of a client without one, so that an unknown client costs a hash as a known one does.
-var unknownSecret, _ = secrethash.Parse("$argon2id$v=19$m=19456,t=2,p=1$c2hlbGxzZXR1LWR1bW15LXNhbHQ$" +
-	"c2hlbGxzZXR1LWR1bW15LWhhc2gtdGhhdC1tYXRjaGVzLW5vdGhpbmc")
 
 // newPersons builds the ID-JAG part from its settings, with the authority's replay store.
 func newPersons(cfg *config.IDJAG, issuer, tokenEndpoint string, cache wag.ReplayCache, now func() time.Time) (*persons, error) {
@@ -80,14 +89,17 @@ func newPersons(cfg *config.IDJAG, issuer, tokenEndpoint string, cache wag.Repla
 	if err != nil {
 		return nil, fmt.Errorf("IDJAG_CONFIG: %w", err)
 	}
-	p := &persons{verifier: verifier, clients: map[string]config.IDJAGClient{}, secrets: map[string]*secrethash.Hashed{}, links: cfg.Links,
+	p := &persons{verifier: verifier, clients: map[string]config.IDJAGClient{}, secrets: map[string]*secrethash.Hashed{}, links: emailKeyed(cfg.Links),
 		resources: cfg.Resources}
+	var hashes []*secrethash.Hashed
 	for _, client := range cfg.Clients {
 		p.clients[client.ClientID] = client
 		if client.Auth == config.ClientAuthSecretBasic {
 			p.secrets[client.ClientID], _ = secrethash.Parse(client.SecretHash)
+			hashes = append(hashes, p.secrets[client.ClientID])
 		}
 	}
+	p.unknown, p.checks = secrethash.Placeholder(hashes...), make(chan struct{}, runtime.NumCPU())
 	settings := cimd.DefaultSettings(issuer)
 	settings.TokenEndpoint, settings.AuthMethods = tokenEndpoint, []string{cimd.AuthPrivateKeyJWT}
 	if p.static, err = cimd.NewAuthenticator(&settings, cache, cimd.AuthOptions{Now: now}); err != nil {
@@ -140,6 +152,7 @@ func (a *Authority) ExchangeForPerson(ctx context.Context, request PersonRequest
 	token, err := a.exchangeForPerson(ctx, request)
 	if err != nil {
 		a.logPersonRefusal(err, request)
+		err = uniformClientRefusal(err)
 	}
 	return token, err
 }
@@ -178,6 +191,10 @@ func (a *Authority) grantPerson(ctx context.Context, result *idjag.Result, asked
 		return Token{}, err
 	}
 	token, err := a.issuePerson(ctx, result, user, link, resource)
+	if errors.Is(err, errGrantSpent) {
+		return Token{}, &wag.Error{Code: wag.CodeInvalidGrant, Reason: wag.ReasonExpired, Actor: wag.ActorPlatform,
+			Description: "the grant has no time left for an access token"}
+	}
 	if err != nil {
 		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal,
 			Description: "the access token could not be signed; the grant has been used, so present a new one", Err: err}
@@ -211,7 +228,7 @@ func (p *persons) linked(result *idjag.Result) (string, config.IDJAGLink, bool) 
 		if !link.ByEmail && link.Subject == result.User.Subject {
 			return link.User, link, true
 		}
-		if link.ByEmail && result.EmailVerified && result.Email != "" && strings.EqualFold(link.Email, result.Email) {
+		if email, ok := config.EmailKey(result.Email); link.ByEmail && result.EmailVerified && ok && email != "" && email == link.Email {
 			return link.User, link, true
 		}
 	}
@@ -222,14 +239,15 @@ func (p *persons) linked(result *idjag.Result) (string, config.IDJAGLink, bool) 
 // left (and the configured lifetime).
 func (a *Authority) issuePerson(ctx context.Context, result *idjag.Result, user string, link config.IDJAGLink, resource string) (Token, error) {
 	now := a.now()
-	lifetime := min(a.lifetime, result.ExpiresAt.Sub(now)+accessTokenSkew)
+	// Never longer than the grant itself has left (no clock skew added): the token does not outlive the ID-JAG.
+	lifetime := min(a.lifetime, result.ExpiresAt.Sub(now))
 	if lifetime <= 0 {
-		return Token{}, errors.New("the grant has expired")
+		return Token{}, errGrantSpent
 	}
 	about := map[string]string{keyRegistration: result.Registration, claimIss: result.User.Issuer, keyTenant: result.User.Tenant,
 		claimSub: result.User.Subject, claimClientID: result.ClientID}
 	if link.ByEmail {
-		about["email"] = strings.ToLower(link.Email)
+		about["email"] = link.Email
 	}
 	claims := map[string]any{
 		claimIss: a.issuer, claimSub: user, "aud": resource, claimClientID: result.ClientID, claimAct: map[string]string{claimSub: result.ClientID},
@@ -254,8 +272,11 @@ func (a *Authority) logPersonRefusal(err error, request PersonRequest) {
 		return
 	}
 	fields := []any{"error", refusal.Code, logReason, string(refusal.Reason), "actor", string(refusal.Actor), claimClientID, namedClient(request)}
-	if refusal.Err != nil {
+	switch {
+	case refusal.Err != nil:
 		fields = append(fields, logCause, refusal.Err.Error())
+	case refusal.Description != "":
+		fields = append(fields, logCause, refusal.Description)
 	}
 	a.logger.Info(messagePersonRefused, fields...)
 }
@@ -289,24 +310,31 @@ func (p *persons) authenticate(ctx context.Context, request PersonRequest) (*str
 	return nil, nil
 }
 
-// basic checks a client_secret_basic client's secret against its Argon2id hash. An unknown client costs a hash too.
+// basic checks a client_secret_basic client's secret against its Argon2id hash. An unknown client costs as much as
+// the costliest known one. At most one check per CPU runs at once; over that the request is refused at once with 503
+// temporarily_unavailable (client_auth_busy), never queued.
 func (p *persons) basic(request PersonRequest) (*string, error) {
 	id := request.BasicUser
 	client, known := p.clients[id]
 	hashed := p.secrets[id]
 	if hashed == nil {
-		hashed = unknownSecret
+		hashed = p.unknown
+	}
+	select {
+	case p.checks <- struct{}{}:
+	default:
+		return nil, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: ReasonClientAuthBusy, HTTPStatus: http.StatusServiceUnavailable,
+			Description: "too many client secrets are being checked at once; try again shortly"}
 	}
 	matches := hashed.Matches(request.BasicSecret)
-	// One description for all three, so that the answer does not tell which clients exist; the log has the reason.
-	const notAuthenticated = "the client is not authenticated"
+	<-p.checks
 	switch {
 	case !known:
-		return nil, clientError(ReasonClientUnknown, notAuthenticated)
+		return nil, clientError(ReasonClientUnknown, "no such client")
 	case client.Auth != config.ClientAuthSecretBasic:
-		return nil, clientError(ReasonClientAuthMethod, notAuthenticated)
+		return nil, clientError(ReasonClientAuthMethod, "this client authenticates with a client assertion")
 	case !matches:
-		return nil, clientError(ReasonClientSecretInvalid, notAuthenticated)
+		return nil, clientError(ReasonClientSecretInvalid, "the secret is not the client's")
 	case request.Form.Get(claimClientID) != "" && request.Form.Get(claimClientID) != id:
 		return nil, clientError(cimd.ReasonClientIDMismatch, "client_id is not the authenticated client")
 	}
@@ -375,8 +403,21 @@ func cloneForm(form url.Values) url.Values {
 }
 
 // clientError is a client authentication refusal: 401 invalid_client.
-func clientError(reason wag.Reason, description string) *wag.Error {
-	return &wag.Error{Code: wag.CodeInvalidClient, Reason: reason, Actor: wag.ActorPlatform, Description: description, HTTPStatus: 401}
+func clientError(reason wag.Reason, detail string) *wag.Error {
+	return &wag.Error{Code: wag.CodeInvalidClient, Reason: reason, Actor: wag.ActorClient, Description: clientAuthFailed,
+		Err: errors.New(detail), HTTPStatus: http.StatusUnauthorized}
+}
+
+// uniformClientRefusal is err with the description clientAuthFailed when it refuses the client's authentication
+// (oauth-wag's refusals too), so that no answer tells why; err itself is what was logged.
+func uniformClientRefusal(err error) error {
+	refusal := wag.AsError(err)
+	if refusal == nil || refusal.Code != wag.CodeInvalidClient || (refusal.Description == clientAuthFailed && refusal.Actor == wag.ActorClient) {
+		return err
+	}
+	uniform := *refusal
+	uniform.Description, uniform.Actor = clientAuthFailed, wag.ActorClient
+	return &uniform
 }
 
 // PersonViaClient is a person acting through a client, as an access token of the relay's says and the configuration
@@ -390,8 +431,13 @@ type PersonViaClient struct {
 	Expires      time.Time
 }
 
-// ActsForPerson reports, without checking anything, whether token says it is a person-via-client token (it has act).
+// ActsForPerson reports, without checking the signature, whether token reads as one of the relay's own
+// person-via-client tokens: an access token of the relay's (typ at+jwt, iss the relay) with act. An identity
+// provider's token with act (RFC 8693 token exchange) is none: it goes on to the person's sign-in.
 func (a *Authority) ActsForPerson(token string) bool {
+	if !a.IsAccessToken(token) {
+		return false
+	}
 	parts := strings.Split(token, ".")
 	var claims struct {
 		Act json.RawMessage `json:"act"`
@@ -431,7 +477,7 @@ func (p *persons) stillLinked(claims accessClaims) bool {
 	for _, link := range p.links {
 		same := link.Registration == about[keyRegistration] && link.Tenant == about[keyTenant] && link.User == claims.Subject
 		bySub := !link.ByEmail && link.Subject == about[claimSub]
-		byEmail := link.ByEmail && strings.EqualFold(link.Email, about["email"])
+		byEmail := link.ByEmail && link.Email == about["email"]
 		if same && (bySub || byEmail) {
 			return true
 		}
@@ -454,3 +500,23 @@ func (a *Authority) PersonLoginToken(ctx context.Context, person PersonViaClient
 
 // clientAssertionAlgorithms are the algorithms a private_key_jwt client may sign its assertion with.
 var clientAssertionAlgorithms = []string{"ES256", "ES384", "EdDSA", "RS256", "PS256"}
+
+// emailKeyed is links with each email as EmailKey has it (the configuration keeps them so already; a link of another
+// kind of email matches nothing).
+func emailKeyed(links []config.IDJAGLink) []config.IDJAGLink {
+	keyed := make([]config.IDJAGLink, len(links))
+	for i, link := range links {
+		keyed[i] = link
+		if link.Email != "" {
+			if email, ok := config.EmailKey(link.Email); ok {
+				keyed[i].Email = email
+			} else {
+				keyed[i].Email = "\x00not-ascii"
+			}
+		}
+	}
+	return keyed
+}
+
+// errGrantSpent: the grant was good but has no time left for an access token (it expired within the clock skew).
+var errGrantSpent = errors.New("the grant has no time left")

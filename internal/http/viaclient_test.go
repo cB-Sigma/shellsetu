@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -164,6 +165,20 @@ func TestAClientWithTheWrongSecretIsChallenged(t *testing.T) {
 	if plain.StatusCode == http.StatusOK || plain.Header.Get("WWW-Authenticate") != "" {
 		t.Errorf("no client authentication: %d %q", plain.StatusCode, plain.Header.Get("WWW-Authenticate"))
 	}
+	// Naming the client in the form is no authentication either.
+	form = url.Values{"grant_type": {agentauth.GrantTypeJWTBearer}, "resource": {testResource}, "assertion": {w.grant(t, testKeyClient)},
+		"client_id": {testKeyClient}}
+	named, err := http.PostForm(w.server.URL+config.WAGTokenPath, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer named.Body.Close()
+	var refused map[string]any
+	_ = json.NewDecoder(named.Body).Decode(&refused)
+	if named.StatusCode != http.StatusUnauthorized || refused["error"] != "invalid_client" ||
+		!strings.HasPrefix(refused["error_description"].(string), "client authentication failed") {
+		t.Errorf("client_id without authentication: %d %v", named.StatusCode, refused)
+	}
 }
 
 func TestTheMetadataAdvertisesBothProfilesWithIDJAG(t *testing.T) {
@@ -297,6 +312,30 @@ func TestACertificateSignedThroughAClientVouchesOnlyForThatClient(t *testing.T) 
 	} {
 		if book.vouches(claim, who, now) != want {
 			t.Errorf("%+v: want %v", who, want)
+		}
+	}
+}
+
+// exchangedToken is an identity provider's access token from RFC 8693 token exchange: typ at+jwt and act, as
+// Keycloak, ZITADEL and Okta make them (unsigned: the test's sign-in takes any token).
+func exchangedToken(issuer string) string {
+	part := func(v any) string {
+		raw, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	return part(map[string]string{"alg": "ES256", "typ": "at+jwt"}) + "." +
+		part(map[string]any{"iss": issuer, "sub": "alice", "act": map[string]string{"sub": "some-service"}}) + ".c2ln"
+}
+
+func TestAPersonsOwnTokenWithActStillSignsIn(t *testing.T) {
+	for name, w := range map[string]*agentWorld{"WAG on": newAgentWorld(t, agentSettings, nil, ""), "ID-JAG on": newClientWorld(t, false).agentWorld} {
+		w.access.Verifier = personNamed{user: "alice"}
+		if status, body := w.call(t, http.MethodGet, "/api/v1/targets", exchangedToken("https://login.example.test"), nil); status != http.StatusOK {
+			t.Errorf("%s: %d %v", name, status, body)
+		}
+		// Only the relay's own access token with act is a person via a client: one that is not good is refused.
+		if status, _ := w.call(t, http.MethodGet, "/api/v1/targets", exchangedToken(w.relay), nil); status != http.StatusUnauthorized {
+			t.Errorf("%s: a forged token of the relay's with act: %d", name, status)
 		}
 	}
 }
