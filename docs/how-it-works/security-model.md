@@ -71,6 +71,38 @@ Some things the relay is told, it cannot check, and it says so:
   never widen. With an agent app (`OIDC_AGENT_CLIENT_ID`), an agent is known by its credential instead. See
   [AI agents](../terminal-and-agents/ai-agents.md).
 
+## AI agents with WAG
+
+With `WAG_ACCESS=on` the relay is also an authorization server, for agents on a platform such as Claude Managed
+Agents or Claude Tag ([AI agents with WAG](../terminal-and-agents/wag.md)).
+
+- **Who is trusted for what.** A platform you register in `WAG_CONFIG` is trusted only to say which of its customer's
+  agents is calling, within its registration's tenant pin and policy. The relay decides what that agent may reach (its
+  mapping in `WAG_CONFIG`, within `AGENT_TARGETS`) and which one account its certificate carries; that account is
+  never one a person's certificate can carry under the relay's person policy.
+- **Grants are used once and briefly.** A grant is checked for signature, type, audience (the relay), time, tenant,
+  policy and mapping, and accepted once (`jti`, in memory, or Redis across replicas). The access token the relay issues
+  is for one resource only and lives minutes (`WAG_TOKEN_LIFETIME`), with no refresh token; the relay's agent API
+  takes it only for a resource in `WAG_RELAY_RESOURCES`, and checks the agent's mapping again on every use.
+- **What is never forwarded.** The grant never leaves the relay. Your CA never sees the grant or the access token:
+  with Vault, OpenBao or step-ca the relay logs in with a one-minute token of its own (`token_use` `issuer_login`, an
+  audience of its own), which the agents' role or provisioner accepts and nothing else does. No token, key or
+  certificate is logged, by the relay or the MCP service.
+- **The token the MCP service forwards.** The remote MCP service presents the agent's access token to the relay, which
+  issued it. This departs from the letter of MCP's rule against token passthrough; it is safe here because the relay
+  is the token's issuer and the agent API's authorization server, re-checks the token and the mapping on every use,
+  and the token lives minutes. Its limit: a token stolen in that time can do at the relay what the MCP service can do
+  for that agent (list its servers, get tickets and a certificate for its account), bypassing the service's
+  `--read-only` and limits but never the agent's mapping, the agent policy or the relay's limits. RFC 8693 token
+  exchange at the relay is the planned follow-up.
+- **Bounded.** Token requests per client network (`WAG_TOKEN_REQUESTS_PER_MINUTE`); the agent limits per agent; and,
+  at the MCP service, sessions in all and per agent, calls in flight per session, body size, idle and session
+  timeouts. A session belongs to the agent whose token opened it.
+- **People cannot pass for agents.** While WAG is on, a person whose sign-in name reads as `wag:…` is refused.
+
+What it does not cover: a certificate, once signed for an agent, works off the relay on every server that trusts the
+CA, as a person's does; give agents a CA of their own and keep their accounts' rights on the servers narrow.
+
 ## What is not the relay's job
 
 - **What a person may do on a server.** That is the server account and its sudo rules. A certificate's principals

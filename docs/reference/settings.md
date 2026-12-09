@@ -60,6 +60,24 @@ See [Command-line client](../terminal-and-agents/cli.md) and [AI agents](../term
 | `AGENT_CERTIFICATES_PER_MINUTE` | `6` | agent certificate requests per person per minute |
 | `AGENT_REQUIRE_ACCESS_POLICY` | `true` | with an access service, refuse agents unless it states a policy for them (this version's never does) |
 
+## AI agents with WAG
+
+The relay as the authorization server for agents with a Workload Authorization Grant (Claude Managed Agents, Claude
+Tag). See [AI agents with WAG](../terminal-and-agents/wag.md); the remote MCP service's own settings are its flags.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WAG_ACCESS` | `off` | `on` turns the token endpoint and the relay's agents on. Needs sign-in, `PUBLIC_HOST`, `AGENT_ACCESS=on`, `WAG_CONFIG` and `RELAY_SIGNING_KEY` |
+| `WAG_CONFIG` | unset | JSON file: `registrations` (trusted platforms: issuer, keys, tenant pin, profile, policy with `resources`) and `agents` (each agent's name, match, principal and servers) |
+| `WAG_RELAY_RESOURCES` | unset: none | the resources whose access tokens the relay's agent API takes: the remote MCP service's |
+| `RELAY_SIGNING_KEY` | unset | **secret** (a file) or a key service: `file:/path` (P-256), `awskms:`, `gcpkms:`, `azurekv:` |
+| `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m` |
+| `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests per client network per minute |
+| `WAG_REPLAY_REDIS_URL` | unset: memory | **secret**: `redis://` or `rediss://` where used grants are remembered; needed above one replica |
+| `RELAY_REPLICAS` | `1` | relays behind one address; above 1, WAG needs `WAG_REPLAY_REDIS_URL` |
+| `WAG_ISSUER_AUDIENCE` | unset | the audience of the relay's login tokens for your CA's agents' role or provisioner; required with Vault, OpenBao or step-ca |
+| `WAG_VAULT_JWT_MOUNT`, `WAG_VAULT_JWT_ROLE`, `WAG_VAULT_SSH_SIGN_PATH` | unset | the agents' own JWT mount, role and SSH sign path; required with Vault or OpenBao |
+
 ## Certificates
 
 See [SSH certificate authority](../integrations/ssh-ca/index.md).
