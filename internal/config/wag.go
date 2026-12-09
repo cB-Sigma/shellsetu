@@ -368,6 +368,9 @@ func readRegularFileMode(path string, limit int64, forbidden os.FileMode) ([]byt
 		return nil, fmt.Sprintf("is not a regular file of at most %d bytes", limit)
 	}
 	if mode := info.Mode().Perm(); mode&forbidden != 0 {
+		if forbidden&0o040 != 0 {
+			return nil, fmt.Sprintf("may be used by its group or others (mode %04o); make it 0400 or 0600", mode)
+		}
 		return nil, fmt.Sprintf("may be read or written by others, or written by its group (mode %04o); make it 0400, 0440, 0600 or 0640", mode)
 	}
 	contents, err := io.ReadAll(io.LimitReader(file, limit+1))

@@ -145,7 +145,7 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	request, ok := r.certificateRequest(w, req, who, claims, asked)
-	if !ok {
+	if !ok || !r.policyAllows(w, req, r.certificateAsk(who, kind, service.Name(), asked.principals)) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), signingWait)

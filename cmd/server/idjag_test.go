@@ -18,6 +18,7 @@ import (
 
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/config"
+	httpapi "github.com/cb-sigma/shellsetu/internal/http"
 )
 
 func TestTheCertificatePathForPeopleViaClientsFollowsThePersonPolicy(t *testing.T) {
@@ -117,5 +118,25 @@ func TestTheGatewaysCertificatesLiveNoLongerThanTheRelaysOwn(t *testing.T) {
 	cfg.Access.LocalCA = &config.LocalCA{TTL: time.Hour}
 	if options := gatewaySSHOptions(cfg); options.MaxLifetime != time.Hour {
 		t.Errorf("with LOCAL_CA_TTL=1h: %v", options.MaxLifetime)
+	}
+}
+
+func TestThePolicyIsSetOnlyOnASignIn(t *testing.T) {
+	cfg := &config.Policy{Protocol: config.PolicyAuthZEN, URL: "https://pdp.example.com" + config.AuthZENEvaluationPath, Timeout: time.Second,
+		SubjectKey: []byte(strings.Repeat("k", config.MinPolicySubjectKey))}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	access := &httpapi.Access{}
+	if point := newPolicy(logger, cfg, access); point == nil || access.Policy != point || !strings.Contains(logs.String(), "subjects=hmac") ||
+		strings.Contains(logs.String(), strings.Repeat("k", config.MinPolicySubjectKey)) {
+		t.Errorf("with sign-in: %v %s", point, logs.String())
+	}
+	for name, access := range map[string]*httpapi.Access{"no sign-in": nil, "a broken sign-in": {Broken: true}} {
+		if point := newPolicy(logger, cfg, access); point != nil {
+			t.Errorf("%s: a policy", name)
+		}
+	}
+	if newPolicy(logger, nil, &httpapi.Access{}) != nil {
+		t.Error("a policy without settings")
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/cb-sigma/shellsetu/internal/config"
 	"github.com/cb-sigma/shellsetu/internal/devauth"
 	"github.com/cb-sigma/shellsetu/internal/oidc"
+	"github.com/cb-sigma/shellsetu/internal/policy"
 )
 
 // refuseEveryone is a person's sign-in that takes no token: the relay agents' tests need none.
@@ -95,6 +96,8 @@ type agentWorldOptions struct {
 	clients func(*agentauth.Authority) *certs.Service
 	// relay, when set, changes the relay before it serves (a test's dialler).
 	relay func(*Relay)
+	// policy, when set, is the external policy decision point, asked at the token endpoint, tickets and certificates.
+	policy *policy.Point
 }
 
 // startAgentWorld starts the relay as options say.
@@ -121,7 +124,7 @@ func startAgentWorld(t *testing.T, options agentWorldOptions) *agentWorld {
 	if options.people != nil {
 		people = options.people(relay)
 	}
-	authority, err := agentauth.New(settings, agentauth.Options{Logger: newLogger(logs), IDJAG: people})
+	authority, err := agentauth.New(settings, agentauth.Options{Logger: newLogger(logs), IDJAG: people, Policy: options.policy})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +140,7 @@ func startAgentWorld(t *testing.T, options agentWorldOptions) *agentWorld {
 		Certificates:             certs.NewService(perAgent("someone"), newLogger(logs)),
 		AgentCertificates:        certs.NewService(agentauth.NewCertificateIssuer(authority, options.audience, perAgent(""), perAgent), newLogger(logs)),
 		AgentCertificatesWAGOnly: true,
+		Policy:                   options.policy,
 	}
 	if options.clients != nil {
 		access.ClientCertificates = options.clients(authority)

@@ -147,6 +147,22 @@ the authorization server and the relay issues no access token.
   so the gateway's `ssh_principals` are the real bound. Pin its CA (`WAG_GATEWAY_SSH_CA_KEY`) and keep those
   principals as tight as the mapping.
 
+## External policy (AuthZEN / OPA)
+
+With `POLICY_DECISION_POINT` ([External policy (AuthZEN / OPA)](../integrations/policy.md)) an external policy
+decision point is asked before a token is issued, a session started or a certificate signed.
+
+- **It can only narrow.** It is asked after every rule of the relay's own; anything but the JSON literal `true` is a
+  refusal, and so is every failure to get an answer (a timeout, another status, a redirect, which is never followed,
+  an answer over 64 KiB or malformed). Only yeses are remembered, for at most 60 s.
+- **A refused grant is not spent.** At the token endpoint the point is asked before the grant's `jti` is recorded.
+- **What it learns.** Who (an agent's relay name; a person as an HMAC-SHA256 of their user ID under a key the relay
+  holds, unless `POLICY_SUBJECT=plain` is chosen, and never an e-mail address unless that is chosen too), what, on
+  which server, issuer or resource, and when. Never a token, grant or key. A point that is told plain IDs, or holds
+  the subject key, can tell who is who: run it with the same care as the relay's log store.
+- **Its settings fail off, not open to more.** A `POLICY_*` setting that cannot be used is a warning, and the relay
+  then runs without the point: exactly what its own rules allow, never more. Fix the warning before relying on it.
+
 ## What is not the relay's job
 
 - **What a person may do on a server.** That is the server account and its sudo rules. A certificate's principals

@@ -65,8 +65,9 @@ type wagRelay struct {
 	line      string
 }
 
-// newWAGRelay builds WAG mode for a relay at origin, whose agents' MCP service is resource.
-func newWAGRelay(origin, resource, caKeyFile string, logger *slog.Logger) (*wagRelay, error) {
+// newWAGRelay builds WAG mode for a relay at origin, whose agents' MCP service is resource; with protocol, the
+// external policy too (-policy), and the page's person of the policy suite.
+func newWAGRelay(origin, resource, caKeyFile, protocol string, logger *slog.Logger) (*wagRelay, error) {
 	ca, err := readCA(caKeyFile)
 	if err != nil {
 		return nil, err
@@ -79,7 +80,14 @@ func newWAGRelay(origin, resource, caKeyFile string, logger *slog.Logger) (*wagR
 	if err != nil {
 		return nil, err
 	}
-	authority, err := agentauth.New(wagSettings(origin, resource, platform), agentauth.Options{Logger: logger, IDJAG: people.settings})
+	var decisions *policyWorld
+	if protocol != "" {
+		if decisions, err = newPolicyWorld(protocol, logger); err != nil {
+			return nil, err
+		}
+	}
+	authority, err := agentauth.New(wagSettings(origin, resource, platform), agentauth.Options{Logger: logger, IDJAG: people.settings,
+		Policy: decisions.decisionPoint()})
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +119,14 @@ func newWAGRelay(origin, resource, caKeyFile string, logger *slog.Logger) (*wagR
 		ClientCertificates: certs.NewService(agentauth.NewPersonCertificateIssuer(authority, "", nil,
 			certs.NewLocal(certs.LocalOptions{Signer: ca, TTL: 5 * time.Minute, Principals: []string{idjagPrincipal}})), logger),
 	}
-	return &wagRelay{authority: authority, access: access, line: "wag " + mint}, nil
+	relay := &wagRelay{authority: authority, access: access, line: "wag " + mint}
+	if decisions != nil {
+		// The page's person too, whose certificates are for root: with the policy, people are asked about as well.
+		access.Policy, access.Verifier = decisions.point, policyPeople{}
+		access.Certificates = certs.NewService(certs.NewLocal(certs.LocalOptions{Signer: ca, TTL: 5 * time.Minute, Principals: []string{idjagPrincipal}}), logger)
+		relay.line += "\n" + decisions.line
+	}
+	return relay, nil
 }
 
 // wagSettings is WAG as WAG_CONFIG and the WAG_* settings would make it: the stand-in platform's registration, whose

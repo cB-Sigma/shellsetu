@@ -18,6 +18,7 @@ import (
 	"github.com/cB-Sigma/oauth-wag/go/wag"
 
 	"github.com/cb-sigma/shellsetu/internal/config"
+	"github.com/cb-sigma/shellsetu/internal/policy"
 	"github.com/cb-sigma/shellsetu/internal/secrethash"
 )
 
@@ -186,6 +187,12 @@ func (a *Authority) grantPerson(ctx context.Context, result *idjag.Result, asked
 	user, link, ok := a.persons.linked(result)
 	if !ok {
 		return Token{}, idjag.UserUnknown()
+	}
+	// The external policy last, before the grant is spent: a refusal leaves it unused.
+	ask := tokenAsk(policy.SubjectUserViaClient, user, resource, policy.Context{ClientID: result.ClientID, Registration: result.Registration,
+		Scopes: scopeList(result.Scope)})
+	if err := a.policyAllows(ctx, ask); err != nil {
+		return Token{}, err
 	}
 	if err := a.persons.verifier.Consume(ctx, result); err != nil {
 		return Token{}, err

@@ -8,6 +8,7 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { DevSSHD, bin, freePort, repo } = require("./lib.cjs");
@@ -125,6 +126,8 @@ async function wag(env, check) {
 		});
 		await gatewayMode(env, check, agentbox, tlsDir, false);
 		await gatewayMode(env, check, agentbox, tlsDir, true);
+		await policyMode(check, agentbox, env, tlsDir, "authzen");
+		await policyMode(check, agentbox, env, tlsDir, "opa");
 	} finally {
 		await service?.stop();
 		await relay.stop();
@@ -165,6 +168,121 @@ async function gatewayMode(env, check, agentbox, tlsDir, sshSign) {
 			const response = await fetch(`${relayBase}/.well-known/jwks.json`);
 			const keys = response.ok ? (await response.json()).keys : [];
 			if (sshSign ? response.status !== 404 : keys.length !== 1) throw new Error(`${response.status}, ${keys.length} keys`);
+		});
+	} finally {
+		await service?.stop();
+		await relay.stop();
+	}
+}
+
+// The policy suite's person and subject key (scripts/e2e/server/policy.go): the suite computes the HMAC the relay
+// sends for a person, as a policy's author would.
+const policyPersonToken = "e2e-person-token-for-the-policy-suite";
+const policySubjectKey = "e2e-policy-subject-key-for-the-suite-only-0001";
+const subjectOf = user => "hmac:" + crypto.createHmac("sha256", policySubjectKey).update(user).digest("hex");
+
+/** Calls the relay (or the decision point's controls) and resolves with [status, body]. */
+async function call(url, options = {}) {
+	const response = await fetch(url, options);
+	const text = await response.text();
+	let body = {};
+	try {
+		body = JSON.parse(text);
+	} catch {}
+	return [response.status, body];
+}
+
+/** A request with a JSON body, as bearer when token is set. */
+function jsonRequest(body, token) {
+	const headers = { "Content-Type": "application/json" };
+	if (token) headers.Authorization = `Bearer ${token}`;
+	return { method: "POST", headers, body: JSON.stringify(body) };
+}
+
+/** A fresh Ed25519 public key in authorized_keys form. */
+function sshPublicKey() {
+	const raw = crypto.generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+	const field = data => Buffer.concat([Buffer.from([0, 0, 0, data.length]), data]);
+	return "ssh-ed25519 " + Buffer.concat([field(Buffer.from("ssh-ed25519")), field(raw)]).toString("base64");
+}
+
+/**
+ * The external policy (POLICY_DECISION_POINT) in WAG mode, with a stand-in decision point speaking protocol: everything
+ * the agent and ada via a client do still works while the point says yes, and it is asked at each of the three
+ * points; a no at the token endpoint leaves the grant unspent; a no for a session or a certificate is 403 for the
+ * agent and for the page's person, who is named by an HMAC, never their address.
+ */
+async function policyMode(check, agentbox, env, tlsDir, protocol) {
+	const mode = `policy (${protocol})`;
+	const mcpPort = await freePort();
+	const resource = `https://127.0.0.1:${mcpPort}/mcp`;
+	const relay = startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`, "-wag", resource, "-wag-ca", env.dev.file("ca_key"), "-policy", protocol, "-verbose"], /^/);
+	relay.ready.catch(() => {});
+	let service;
+	try {
+		const [, mint, point, relayAddress] = await printed(relay.child, /wag (\S+)\npolicy (\S+)\nlistening (\S+)\n/);
+		const relayBase = `http://${relayAddress}`;
+		service = startLogging(path.join(bin, "shellsetu"), ["mcp", "serve", "--http", `127.0.0.1:${mcpPort}`, "--relay", relayBase, "--resource", resource, "--tls-cert", path.join(tlsDir, "cert.pem"), "--tls-key", path.join(tlsDir, "key.pem"), "--accept-new-host-keys"], /remote MCP service serving/);
+		await service.ready;
+		const personArgs = ["-person", "dev", "-basic-client", "e2e-basic-app", "-basic-secret", "e2e-client-secret-for-the-suite-only-0001", "-key-client", "e2e-key-app"];
+		for (const args of [[], personArgs]) {
+			for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-mint", mint, "-ca", path.join(tlsDir, "cert.pem"), ...args])) {
+				await check(`${mode}: ${result.name}`, async () => {
+					if (!result.ok) throw new Error(result.detail);
+					return result.detail;
+				});
+			}
+		}
+		await check(`${mode}: the point was asked at each point, about the agent and about ada as an HMAC`, async () => {
+			const [, asked] = await call(`${point}/control/asked`);
+			const seen = new Set(asked.map(q => `${q.subject.type} ${q.subject.id} ${q.action.name}`));
+			for (const subject of ["agent wag:deploy", `user_via_client ${subjectOf("ada")}`]) {
+				for (const action of ["issue_token", "connect", "issue_certificate"]) {
+					if (!seen.has(`${subject} ${action}`)) throw new Error(`never asked: ${subject} ${action}`);
+				}
+			}
+			if (asked.some(q => q.protocol !== protocol || !q.request_id)) throw new Error("a question of another protocol, or without X-Request-ID");
+			return `${asked.length} questions`;
+		});
+		const control = (what, match) => call(`${point}/control/${what}`, jsonRequest(match || {}));
+		const grant = await (await fetch(`${mint}?agent_id=agent-1`)).text();
+		const exchange = () =>
+			call(`${relayBase}/api/v1/oauth/token`, {
+				method: "POST",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", resource, assertion: grant }),
+			});
+		let token;
+		await check(`${mode}: a token the policy refuses is invalid_grant, and the grant is not spent`, async () => {
+			await control("deny", { Subject: "wag:deploy", Action: "issue_token" });
+			const [status, body] = await exchange();
+			if (status !== 400 || body.error !== "invalid_grant") throw new Error(`refused: ${status} ${JSON.stringify(body)}`);
+			await control("allow");
+			const [again, issued] = await exchange();
+			if (again !== 200 || !issued.access_token) throw new Error(`the same grant, allowed: ${again} ${JSON.stringify(issued)}`);
+			token = issued.access_token;
+		});
+		await check(`${mode}: a session or a certificate the policy refuses is 403 policy_denied`, async () => {
+			await control("deny", { Subject: "wag:deploy", Action: "connect" });
+			await control("deny", { Subject: "wag:deploy", Action: "issue_certificate" });
+			const [ticket, refusal] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: "agentbox", clientKind: "agent" }, token));
+			const [certificate, refused] = await call(`${relayBase}/api/v1/certificates`, jsonRequest({ publicKey: sshPublicKey(), clientKind: "agent" }, token));
+			await control("allow");
+			if (ticket !== 403 || refusal.code !== "policy_denied" || certificate !== 403 || refused.code !== "policy_denied") throw new Error(`${ticket} ${JSON.stringify(refusal)}, ${certificate} ${JSON.stringify(refused)}`);
+		});
+		await check(`${mode}: the page's person is asked about too, by HMAC`, async () => {
+			const person = subjectOf("alice@e2e.test");
+			const [allowed, ticketBody] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: "dev" }, policyPersonToken));
+			const [signed, signedBody] = await call(`${relayBase}/api/v1/certificates`, jsonRequest({ publicKey: sshPublicKey() }, policyPersonToken));
+			if (allowed !== 200 || signed !== 200) throw new Error(`allowed: ${allowed} ${JSON.stringify(ticketBody)}, ${signed} ${JSON.stringify(signedBody)}`);
+			await control("deny", { Subject: person });
+			const [denied] = await call(`${relayBase}/api/v1/relay/tickets`, jsonRequest({ target: "dev" }, policyPersonToken));
+			const [refused] = await call(`${relayBase}/api/v1/certificates`, jsonRequest({ publicKey: sshPublicKey() }, policyPersonToken));
+			await control("allow");
+			if (denied !== 403 || refused !== 403) throw new Error(`denied: ${denied}, ${refused}`);
+			const lines = relay.output.text.split("\n").filter(line => line.includes('msg="policy decision"'));
+			if (!lines.some(line => line.includes(`subject=${person}`) && line.includes("outcome=deny"))) throw new Error("no refusal line for the person's HMAC");
+			if (lines.some(line => line.includes("alice@e2e.test"))) throw new Error("a policy line names the person's address");
 		});
 	} finally {
 		await service?.stop();

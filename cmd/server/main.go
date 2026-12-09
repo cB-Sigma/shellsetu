@@ -89,6 +89,7 @@ func run(ctx context.Context, environ []string, out io.Writer, onListen func(net
 	deps.Assist = newAssist(logger, cfg.Assist, cfg.Access.Mode)
 	deps.TrustedProxies = cfg.Access.TrustedProxies
 	agentPolicy(logger, cfg, deps.Access)
+	newPolicy(logger, cfg.Policy, deps.Access)
 	deps.WAG = agentAuthority(ctx, logger, cfg, deps.Access)
 	if cfg.Personal.Mode == config.PersonalRestricted {
 		deps.PersonalNetworks = cfg.Personal.Networks

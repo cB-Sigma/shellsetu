@@ -1044,6 +1044,181 @@ because xterm.js writes style elements; no other page may frame it. Also set: `X
 `Permissions-Policy` that turns off camera, microphone, geolocation and payment. The policy is in
 `internal/http/middleware.go`, and the end-to-end suite fails on any violation the browser reports.
 
+### External policy (AuthZEN / OPA)
+
+The relay can ask an external **policy decision point** (PDP) before it lets anything through: a point that speaks
+[AuthZEN 1.0](https://openid.net/specs/authorization-api-1_0.html)'s Access Evaluation API, or
+[Open Policy Agent](https://www.openpolicyagent.org/)'s Data API. It is asked at three points, always **after** the
+relay's own rules (sign-in, the agent policy, an agent's mapping, the access service, the mesh, the rate limits) have
+allowed the request, so it can only narrow: anything but an explicit yes is a refusal. Off by default.
+
+| Point | Asked about | Subject | Action | Resource |
+| --- | --- | --- | --- | --- |
+| Token issuance (`POST /api/v1/oauth/token`) | an agent's WAG, a person's ID-JAG | `agent`, `user_via_client` | `issue_token` | `mcp_resource`: the token's resource |
+| Session start (`POST /api/v1/relay/tickets`) | every ticket: a listed server or a personal connection | `agent`, `user`, `user_via_client` | `connect` | `target`: the server's ID, or `addr:<host>:<port>` |
+| Certificate issuance (`POST /api/v1/certificates`) | every certificate the relay signs or has signed | `agent`, `user`, `user_via_client` | `issue_certificate` | `certificate_issuer`: `vault`, `openbao`, `step-ca`, `local` or `wag-gateway` |
+
+People who sign in themselves (the page, the command line, the agent app) are asked about too, at session start and
+certificate issuance: the point can only narrow, so holding them to it is the consistent choice. Nothing else asks it:
+the server list, AI suggestions, the keychain and the page's other calls are unchanged, and a personal connection is
+asked about only as the session start it is. In gateway mode ([WAG through wag-gateway](#wag-through-wag-gateway))
+the relay issues no tokens, so the first point does not apply there; the gateway's own policy covers its tokens,
+and the other two points apply as everywhere.
+
+#### Turn it on
+
+```sh
+POLICY_DECISION_POINT=authzen:https://pdp.example.com        # or opa:https://opa.example.com/v1/data/shellsetu/allow
+POLICY_SUBJECT_KEY=file:/run/secrets/policy-subject-key     # 32 bytes or more, owner-only (0400 or 0600)
+POLICY_TOKEN_FILE=/run/secrets/policy-token                 # optional: a bearer token for the point, owner-only
+POLICY_TIMEOUT=2s                                           # default 2s, at most 10s
+POLICY_CACHE_TTL=60s                                        # default and at most 60s; 0 remembers nothing
+```
+
+`authzen:<url>` is the PDP's URL: the relay posts to `<url>/access/v1/evaluation`, AuthZEN's default path (it does not
+read the PDP's `/.well-known/authzen-configuration`). `opa:<url>` is OPA's Data API for a rule whose value is a
+boolean: `/v1/data/<package path>/<rule>`. Both are https; http only on `localhost` or `127.0.0.1`, for development. It
+needs sign-in. Any problem with these settings is a warning ending `the external policy is off until it is fixed`,
+and the relay runs without the point, as before it was configured: fix the warning before relying on the point.
+
+#### What the point is asked
+
+One evaluation per decision, the same object for both protocols (OPA gets it as `input`). In the examples, the person
+is `ada@example.com` and the subject key is `0123456789abcdef0123456789abcdef` (an illustration: never use it):
+
+```http
+POST /access/v1/evaluation HTTP/1.1
+Host: pdp.example.com
+Content-Type: application/json
+Authorization: Bearer <POLICY_TOKEN_FILE's token, when set>
+X-Request-ID: 9f1c2e8a4b7d4c0e8f6a1b2c3d4e5f60
+
+{
+  "subject": {"type": "user", "id": "hmac:e3e30b4d50224a4ba14084607085d072402144212a122eb4501daddd6bbe0ee3"},
+  "action": {"name": "connect"},
+  "resource": {"type": "target", "id": "web-1"},
+  "context": {"client_kind": "browser", "time": "2026-12-09T10:00:00Z"}
+}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Request-ID: 9f1c2e8a4b7d4c0e8f6a1b2c3d4e5f60
+
+{"decision": true}
+```
+
+- **`subject`**: `agent` with `id` `wag:<name>` (the relay's name for it, not personal data); `user` or
+  `user_via_client` with `id` the person's **subject ID** (below).
+- **`context`**: `time` (when the relay asks, RFC 3339 UTC) always; `client_id` (the client a person acts through,
+  or an agent's registration, which its tokens name as their client); `registration` (the grant's or the agent
+  mapping's); `scopes` (granted, `issue_token` only); `principals` (asked for, `issue_certificate` only: an agent's
+  one principal, a person's as the page or the client asked, empty meaning what the issuer's policy grants);
+  `client_kind` (`browser`, `cli` or `agent`, for a person signed in themselves); `personal` (`true` for a personal
+  connection). Members that do not apply are left out.
+- **Never** a token, a grant, a key or (unless you opt in, below) an e-mail address.
+
+#### Subject IDs for people
+
+By default a person is sent as `hmac:` and the lowercase hex HMAC-SHA256 of their relay user ID (the sign-in's user
+claim, `OIDC_USER_CLAIM`; for a person via a client, the person the link names) under `POLICY_SUBJECT_KEY`: stable,
+so rules can name people, and meaningless to whoever reads the point's logs without the key. The key is the file's
+contents with white space around them removed, at least 32 bytes: make one with `openssl rand -hex 32`. It is read
+from a file only (`file:<path>`; mount it from your secret store): a key service holds keys that sign, not one the
+relay can compute an HMAC with on every request. Rotating it changes every person's ID: change the rules with it.
+
+A rule's author computes the same ID:
+
+```sh
+printf '%s' 'ada@example.com' | openssl dgst -sha256 -hmac "$(cat policy-subject-key)"
+# SHA2-256(stdin)= e3e30b4d…  → the subject ID is hmac:e3e30b4d…
+```
+
+or in Rego, with the key in OPA's data (`data.shellsetu.subject_key`) and people listed by their sign-in names:
+
+```rego
+package shellsetu
+
+import rego.v1
+
+default allow := false
+
+hmac_of(user) := concat("", ["hmac:", crypto.hmac.sha256(user, data.shellsetu.subject_key)])
+
+operators := {hmac_of(user) | some user in data.shellsetu.operators}
+
+# The relay's agents reach what their mappings allow, except production databases.
+allow if {
+	input.subject.type == "agent"
+	not startswith(input.resource.id, "db-prod")
+}
+
+# People reach every server and get certificates; only operators reach production.
+allow if {
+	input.subject.type in {"user", "user_via_client"}
+	input.action.name in {"connect", "issue_certificate", "issue_token"}
+	not startswith(input.resource.id, "prod-")
+}
+
+allow if {
+	input.subject.id in operators
+}
+```
+
+with `POLICY_DECISION_POINT=opa:https://opa.example.com/v1/data/shellsetu/allow`. Keeping the key out of OPA (and
+listing precomputed IDs instead) keeps the IDs pseudonymous there too.
+
+`POLICY_SUBJECT=plain` sends the relay user ID itself instead (no key needed). Even then an ID that reads as an
+e-mail address (it has an `@`) is not sent: the decision is a refusal (`subject_email`) unless
+`POLICY_SUBJECT_EMAILS=on` says to send addresses too. Agents are always sent by name.
+
+#### Answers
+
+| The point answers | Decision | At a ticket or certificate | At the token endpoint |
+| --- | --- | --- | --- |
+| AuthZEN `{"decision": true}`; OPA `{"result": true}` (exactly the JSON literal `true`) | allow | goes ahead | the token is issued |
+| `false`, OPA's undefined result (`{}`: no rule gave a value), anything not a boolean, or an e-mail address withheld | deny | 403 `policy_denied` | 400 `invalid_grant` |
+| a timeout, no connection, a status other than 200, a redirect (never followed), more than 64 KiB, not JSON, AuthZEN without `decision`, or another `X-Request-ID` echoed than the one sent | error | 503 `policy_unavailable` | 503 `temporarily_unavailable`, `Retry-After: 1` |
+
+At the token endpoint the point is asked after the grant has passed every check and been mapped, and **before** its
+`jti` is spent: a refused grant can be presented again once the point says yes. `invalid_grant` is the OAuth error
+for a grant the authorization server will not honour (RFC 6749 §5.2 has no `access_denied` at the token endpoint);
+its `error_description` says the access policy refused it. Only yeses are remembered (`POLICY_CACHE_TTL`, at most 60
+s, at most 4096 of them, the least recently used forgotten first), keyed by the whole question but its time: a
+rule that depends on the time of day takes effect within that long. A no or an error is never remembered.
+
+The relay sends `X-Request-ID` with every question, as AuthZEN recommends, and logs it with the decision
+(`policy decision`, docs/LOGS.md); a point that echoes one back must echo the same. `POLICY_TOKEN_FILE`, when set, is
+sent as `Authorization: Bearer` (OPA's `--authentication=token`, or the PDP's own scheme behind a proxy); it is never
+logged. The point should be close to the relay: every session and certificate waits for it, up to `POLICY_TIMEOUT`.
+
+#### The access service's decisions, from the same point
+
+The access service ([ACCESS_SERVICE.md](ACCESS_SERVICE.md)) decides which listed servers a person may reach and
+answers `authorize` for each session. A deployment whose rules live in the PDP can write its access service as a thin
+adapter: for `authorize`, ask the PDP `{"subject": {"type": "user", "id": …}, "action": {"name": "connect"},
+"resource": {"type": "target", "id": <target ID>}}` and answer allowed on `{"decision": true}`; for the list, ask
+the same for each server it knows (or use AuthZEN's resource search, where the PDP has one). The relay does not do
+this itself: the access service keeps the device check and the session records the relay relies on, and the
+external policy stays a second, narrowing opinion on top.
+
+#### Troubleshooting the external policy
+
+| What you see | Cause and what to do |
+| --- | --- |
+| a warning ending `the external policy is off until it is fixed` | a `POLICY_*` setting cannot be used: the warning names it. The relay runs without the point until it is fixed |
+| 403 `policy_denied`, `reason=denied` | the point said no: check its rules for the subject, action and resource in the `policy decision` line |
+| `reason=undefined` | OPA: no rule of that path gave a value (a typo in the path, a package not loaded, or a rule without `default`) |
+| `reason=not_boolean` | the rule's value is not a boolean (an object, a string `"true"`): make it a boolean rule |
+| `reason=subject_email` | `POLICY_SUBJECT=plain` and the user ID reads as an e-mail address: use HMAC subjects, or set `POLICY_SUBJECT_EMAILS=on` |
+| 503 `policy_unavailable`, `reason=timeout` | the point took longer than `POLICY_TIMEOUT` |
+| `reason=unreachable` | no connection: the address, the network, or the point's TLS certificate |
+| `reason=status` | the point answered other than 200: 401 or 403 for a missing or wrong `POLICY_TOKEN_FILE`, 400 for a question it does not take, 404 for a wrong path |
+| `reason=redirect` | the point (or a proxy) redirects: give the final URL |
+| `reason=oversize` or `malformed` | the answer is over 64 KiB, not JSON, AuthZEN without `decision`, or echoes another `X-Request-ID` |
+| `WAG refused` / `ID-JAG refused` with `reason=policy_denied` or `policy_unavailable` | the same, at the token endpoint; the grant is not spent |
+
 ## ShellSetu: command-line client and MCP server
 
 `shellsetu` (`cmd/shellsetu`) does on a person's own machine what the page does in the browser, and serves the same to AI
@@ -2005,7 +2180,7 @@ Every refusal names its reason in the relay's or the service's log; the agent se
 | `agent_not_allowed` | the registration's policy does not name this agent: widen the policy's subjects or claims |
 | `scope_not_allowed` | a scope the policy does not list |
 | `resource_missing`, `resource_not_allowed` | no resource, or one the policy does not list: add the MCP service's resource |
-| `agent_not_mapped` | the grant is good but no entry of `agents` matches it, or several do: add or fix the entry (its `agent_id`, `subject`, `workspace`) |
+| `agent_not_mapped` | the grant is good but no entry of `agents` matches it, or several do: add or fix the entry (its `agent_id`, `subject`, `workspace`). The grant is not spent: once the entry is fixed, the same grant is taken until it expires |
 | `request_invalid` | the request itself (see `invalid_request`) |
 | `internal` | a fault of the relay's; read `cause` |
 
@@ -3153,6 +3328,13 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_GATEWAY_SSH_SIGN` | `off` | gateway mode: `on` has the gateway sign certificates (`POST <issuer>/ssh/sign`) for the principals asked for that the relay's mapping allows, valid no longer than the token or the relay's own certificate lifetime. Any holder of a token for the resource can call `/ssh/sign` itself: set `WAG_GATEWAY_SSH_CA_KEY` and keep the gateway's `ssh_principals` tight ([WAG through wag-gateway](#wag-through-wag-gateway)) |
 | `WAG_GATEWAY_SSH_EXTENSIONS` | `permit-pty` | with `WAG_GATEWAY_SSH_SIGN=on`: the only extensions a certificate from the gateway may carry, comma-separated: `permit-pty`, `permit-X11-forwarding`, `permit-agent-forwarding`, `permit-port-forwarding`, `permit-user-rc` |
 | `WAG_GATEWAY_SSH_CA_KEY` | unset | with `WAG_GATEWAY_SSH_SIGN=on`: the gateway CA's public key (an authorized_keys line); set, a certificate signed by any other CA is refused. Recommended |
+| `POLICY_DECISION_POINT` | unset | the external policy decision point, asked after the relay's own rules before a token is issued, a session started or a certificate signed: `authzen:<https URL>` (AuthZEN 1.0, posted to `<URL>/access/v1/evaluation`) or `opa:<https URL>/v1/data/<path>` (OPA's Data API, a boolean rule). http only on `localhost`/`127.0.0.1`. Needs sign-in. Anything but a yes refuses ([External policy (AuthZEN / OPA)](#external-policy-authzen--opa)) |
+| `POLICY_TIMEOUT` | `2s` | how long one decision may take, `100ms` to `10s`; longer is a refusal (503) |
+| `POLICY_CACHE_TTL` | `60s` | how long a yes is remembered, `0` (never) to `60s`; a no or an error never is |
+| `POLICY_TOKEN_FILE` | unset | **secret**: a file (owner-only, `0400` or `0600`) whose contents are sent to the point as a bearer token; never logged |
+| `POLICY_SUBJECT_KEY` | unset | **secret**: `file:<path>` (owner-only), at least 32 bytes: people are sent as `hmac:<hex HMAC-SHA256 of their user ID>`. Required unless `POLICY_SUBJECT=plain` |
+| `POLICY_SUBJECT` | `hmac` | `plain` sends people's relay user IDs as they are, never one that reads as an e-mail address unless `POLICY_SUBJECT_EMAILS=on` |
+| `POLICY_SUBJECT_EMAILS` | `off` | with `POLICY_SUBJECT=plain`: `on` sends a user ID that reads as an e-mail address too |
 | `VAULT_ADDR` | unset | **switches certificates on** (needs sign-in): Vault's address, e.g. `https://vault.example`. The relay calls it to sign (and must reach it and trust its TLS certificate); the browser calls it for the keychain and while the relay cannot reach it, so Vault must also allow this page's origin (CORS). A `VAULT_ADDR` that is in the environment for another reason (a platform that sets it for every workload) switches this on too, and then needs the `OIDC_*` settings and the two `VAULT_*` ones below, or the relay refuses everything |
 | `VAULT_JWT_MOUNT` | `jwt` | mount path of Vault's JWT auth method |
 | `VAULT_JWT_ROLE` | unset | the JWT role to log in with. Required with `VAULT_ADDR` |
@@ -3324,7 +3506,9 @@ public key in the authorized_keys form), `public_key_unsupported` (RSA, another 
 404 `certificates_off` where no issuer is configured; 429 `certificate_rate_limited` beyond **10 signings per person
 per minute** (a tab renews at most every 30 seconds; this leaves room for several tabs coming back at once, and stops
 a loop); 502 `issuer_bad_answer` when the issuer answers with something that is not a user certificate for that key;
-503 `issuer_unavailable` when the issuer cannot be reached (or `misconfigured` for broken settings).
+503 `issuer_unavailable` when the issuer cannot be reached (or `misconfigured` for broken settings). With the
+external policy, 403 `policy_denied` and 503 `policy_unavailable` ([External policy (AuthZEN / OPA)](#external-policy-authzen--opa)),
+asked after every other check and before the issuer; a ticket request answers the same two.
 
 **Which certificates the relay issued.** The relay remembers in memory, for as long as each is valid (at most 8,192,
 the expired ones dropped first), which serial and key fingerprint it issued to whom. A ticket request whose

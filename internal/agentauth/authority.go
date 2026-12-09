@@ -27,6 +27,7 @@ import (
 
 	"github.com/cb-sigma/shellsetu/internal/certs/kms"
 	"github.com/cb-sigma/shellsetu/internal/config"
+	"github.com/cb-sigma/shellsetu/internal/policy"
 )
 
 // The OAuth values this authorization server speaks.
@@ -79,6 +80,9 @@ type Authority struct {
 	now            func() time.Time
 	// persons is the ID-JAG part (IDJAG_CONFIG); nil when off.
 	persons *persons
+	// policy is the external policy decision point (POLICY_DECISION_POINT), asked before a token is issued; nil when
+	// off.
+	policy *policy.Point
 	// gateway, in gateway mode, verifies the wag-gateway's tokens (gateway.go); nil otherwise. loginKeyRefused is set
 	// once the gateway was seen publishing the login key; loginKeyChecked once a key set fetched from the gateway was
 	// seen not to, and no login token is signed before.
@@ -97,6 +101,8 @@ type Options struct {
 	KeyBackend kms.Backend
 	// IDJAG, when set, turns on agents acting for a person (config.IDJAG, checked already).
 	IDJAG *config.IDJAG
+	// Policy, when set, is asked whether each token may be issued (POLICY_DECISION_POINT).
+	Policy *policy.Point
 }
 
 // New builds the authority from cfg (config.WAG, checked already). It contacts nothing: issuers' key sets are read
@@ -118,7 +124,7 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 	}
 	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator,
 		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: config.RegistrationResources(cfg.Registrations),
-		relayResources: cfg.RelayResources}
+		relayResources: cfg.RelayResources, policy: opt.Policy}
 	if err := a.useKey(cfg.SigningKey, "RELAY_SIGNING_KEY", opt); err != nil {
 		return nil, err
 	}
@@ -227,18 +233,9 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 		a.logRefusal(refusal)
 		return Token{}, refusal
 	}
-	grant, scopes, err := a.validator.Verify(ctx, assertion, resource, scope)
+	grant, agent, scopes, err := a.allowedGrant(ctx, assertion, resource, scope)
 	if err != nil {
-		a.logRefusal(err)
 		return Token{}, err
-	}
-	agent, ok := a.mapAgent(grant)
-	if !ok {
-		refusal := notMapped(grant)
-		// What the grant says about the agent (never the grant itself), for the administrator to map it.
-		a.logRefusal(refusal, keyRegistration, grant.Registration, keyAgentID, grant.AgentID, "sub", grant.Subject, keyWorkspace, grant.Workspace,
-			keyTenant, grant.Agent.Tenant)
-		return Token{}, refusal
 	}
 	token, err := a.issue(ctx, grant, agent.Name, resource, scopes)
 	if err != nil {
@@ -250,6 +247,48 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 		"agent_id", grant.AgentID, "platform", grant.Platform, "jti", grant.JTI, "scope", token.Scope, "resource", resource,
 		"expires_in", token.ExpiresIn)
 	return token, nil
+}
+
+// allowedGrant runs oauth-wag's whole contract for the grant (wag.Validator.Verify, in its steps) with the relay's
+// own rules and the external policy before the grant is spent: its checks, its registration's policy, the agent it
+// maps to, the policy decision point, and only then its jti. A grant refused at any step is not spent. A refusal is
+// logged.
+func (a *Authority) allowedGrant(ctx context.Context, assertion, resource string, scope *string) (*wag.Grant, config.WAGAgent, []string, error) {
+	grant, err := a.validator.Check(ctx, assertion)
+	if err != nil {
+		a.logRefusal(err)
+		return nil, config.WAGAgent{}, nil, err
+	}
+	registration, ok := a.validator.Registration(grant.Registration)
+	if !ok || registration.Policy == nil {
+		err = &wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Actor: wag.ActorAdministrator, Description: "registration has no policy"}
+		a.logRefusal(err)
+		return nil, config.WAGAgent{}, nil, err
+	}
+	// The relay's validator always requires a resource (config.VerifierJSON).
+	scopes, err := registration.Policy.Authorize(grant, resource, true, scope)
+	if err != nil {
+		a.logRefusal(err)
+		return nil, config.WAGAgent{}, nil, err
+	}
+	agent, ok := a.mapAgent(grant)
+	if !ok {
+		refusal := notMapped(grant)
+		// What the grant says about the agent (never the grant itself), for the administrator to map it.
+		a.logRefusal(refusal, keyRegistration, grant.Registration, keyAgentID, grant.AgentID, "sub", grant.Subject, keyWorkspace, grant.Workspace,
+			keyTenant, grant.Agent.Tenant)
+		return nil, config.WAGAgent{}, nil, refusal
+	}
+	ask := tokenAsk(policy.SubjectAgent, SubjectPrefix+agent.Name, resource, policy.Context{ClientID: grant.Registration, Registration: grant.Registration, Scopes: scopes})
+	if err := a.policyAllows(ctx, ask); err != nil {
+		a.logRefusal(err, "agent_name", agent.Name)
+		return nil, config.WAGAgent{}, nil, err
+	}
+	if err := a.validator.Consume(ctx, grant); err != nil {
+		a.logRefusal(err)
+		return nil, config.WAGAgent{}, nil, err
+	}
+	return grant, agent, scopes, nil
 }
 
 // RefuseRequest logs a token request refused before its grant was looked at (a malformed request), as a grant's
