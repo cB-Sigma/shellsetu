@@ -237,6 +237,7 @@ INFO, at startup.
 | `token_requests_per_minute` | integer | no | `WAG_TOKEN_REQUESTS_PER_MINUTE` |
 | `replay` | string | no | where used grants are remembered: `memory` or `redis` (never the URL) |
 | `signing_key_source` | string | no | `RELAY_SIGNING_KEY`'s source: `file`, `awskms`, `gcpkms` or `azurekv` |
+| `relay_resources` | string | no | `WAG_RELAY_RESOURCES`, comma-separated: the resources whose tokens the agent API takes (empty: none) |
 
 ### `agents' certificates are signed on an agents' path`
 
@@ -356,7 +357,7 @@ output, path or file content) and never a token, key or certificate.
 | `agent` | string | no | the agent, `wag:<name>` |
 | `tool` | string | no | `list_servers`, `run_command`, `read_file` or `write_file`; `unknown` for any other name a client sent |
 | `target` | string | no | the server the call named (empty for `list_servers`), at most 256 bytes |
-| `outcome` | string | no | `ok`, `failed` (the tool answered with an error: refused by the relay or the server, a timeout), `refused` (more calls at once in the session than `--max-calls-per-session`) or `error` (the call itself failed) |
+| `outcome` | string | no | `ok`, `failed` (the tool answered with an error: refused by the relay or the server, a timeout), `refused` (more calls at once in the session than `--max-concurrent-calls`) or `error` (the call itself failed) |
 | `duration_ms` | integer | no | how long it took |
 
 ### `mcp session refused`

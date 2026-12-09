@@ -18,7 +18,7 @@ var mcpServeEnv = map[string]string{
 	"authorization-server": "SHELLSETU_MCP_AUTHORIZATION_SERVER", "name": "SHELLSETU_MCP_NAME",
 	"tls-cert": "SHELLSETU_MCP_TLS_CERT", "tls-key": "SHELLSETU_MCP_TLS_KEY", "behind-tls": "SHELLSETU_MCP_BEHIND_TLS",
 	"max-sessions": "SHELLSETU_MCP_MAX_SESSIONS", "max-sessions-per-agent": "SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT",
-	"max-calls-per-session": "SHELLSETU_MCP_MAX_CALLS_PER_SESSION", "max-body": "SHELLSETU_MCP_MAX_BODY", "idle-timeout": "SHELLSETU_MCP_IDLE_TIMEOUT", "session-timeout": "SHELLSETU_MCP_SESSION_TIMEOUT",
+	"max-concurrent-calls": "SHELLSETU_MCP_MAX_CONCURRENT_CALLS", "max-body": "SHELLSETU_MCP_MAX_BODY", "idle-timeout": "SHELLSETU_MCP_IDLE_TIMEOUT", "session-timeout": "SHELLSETU_MCP_SESSION_TIMEOUT",
 	"read-only": "SHELLSETU_MCP_READ_ONLY", "known-hosts": "SHELLSETU_MCP_KNOWN_HOSTS", "accept-new-host-keys": "SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS",
 }
 
@@ -37,7 +37,7 @@ func runMCPServe(ctx context.Context, args []string, errOut io.Writer) error {
 	flags.BoolVar(&s.BehindTLS, "behind-tls", false, "a proxy in front terminates TLS: serve plain HTTP on a non-loopback address")
 	flags.IntVar(&s.MaxSessions, "max-sessions", mcphttp.DefaultMaxSessions, "MCP sessions at once, in all")
 	flags.IntVar(&s.MaxSessionsPerAgent, "max-sessions-per-agent", mcphttp.DefaultMaxSessionsPerAgent, "MCP sessions at once for one agent")
-	flags.IntVar(&s.MaxCallsPerSession, "max-calls-per-session", mcphttp.DefaultMaxCallsPerSession, "tool calls running at once in one MCP session")
+	flags.IntVar(&s.MaxConcurrentCalls, "max-concurrent-calls", mcphttp.DefaultMaxConcurrentCalls, "tool calls in flight at once in one MCP session")
 	flags.Int64Var(&s.MaxBody, "max-body", mcphttp.DefaultMaxBody, "the largest request body, in bytes")
 	flags.DurationVar(&s.IdleTimeout, "idle-timeout", mcphttp.DefaultIdleTimeout, "close a session without requests for this long")
 	flags.DurationVar(&s.SessionTimeout, "session-timeout", mcphttp.DefaultSessionTimeout, "close any session this old")

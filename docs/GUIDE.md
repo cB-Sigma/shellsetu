@@ -1514,8 +1514,9 @@ only for what an agent may do:
   own CA (`CERT_ISSUER=local`) the CA signs the principal itself, with none of the person policy.
 - Everything that is a person's (the AI suggestions, a keychain, personal connections) refuses it.
 
-The access token is checked on every request: the relay's own key, type `at+jwt`, within its time, for a resource a
-registration lists, and an agent the configuration still maps the same way. Renaming or removing an agent in
+The access token is checked on every request: the relay's own key, type `at+jwt`, within its time, for a resource that
+fronts the relay (`WAG_RELAY_RESOURCES`) and that the token's registration lists, and an agent the configuration still
+maps the same way (its name, registration, `agent_id`, `subject`, `workspace` and `tenant`). Renaming or removing an agent in
 `WAG_CONFIG` ends its access at the next restart, whatever tokens it holds.
 
 #### The agents' role in Vault or OpenBao
@@ -1637,10 +1638,17 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
   being trusted. While the relay cannot be read, keys already held keep working, and a token of a key not held is
   answered 503 with `Retry-After` (not 401: the token may well be good), for 5 s before the relay is asked again.
 - **Toward the relay** the service presents the same access token on the agent API, which checks it again with
-  the agent's mapping: the servers it lists, the tickets and the certificate for its principal. This is not the
-  token passthrough MCP forbids (a server handing on a token meant for itself to another service): the relay issued
-  the token, for a resource it lists itself for the agent's registration, and is the one that decides what the
-  agent may do; the service is one of the relay's own resources and holds no authority of its own.
+  the agent's mapping: the servers it lists, the tickets and the certificate for its principal. For that, the
+  service's resource must be configured at the relay as one that fronts it: listed in `WAG_RELAY_RESOURCES` (and in
+  the registration's `resources`). The agent API takes no other access token, even one the relay issued for another
+  resource its registrations list. This departs from the letter of MCP's rule that a server uses a separate token
+  of its own toward what it calls (no token passthrough), and it is still safe here: the relay is the token's
+  issuer and the agent API's authorization server, it checks the token and the agent's mapping again on every use,
+  and the token lives minutes (`WAG_TOKEN_LIFETIME`). A stolen token can do what the MCP service can do for that
+  agent, at the relay directly: list its servers, get tickets and a certificate for its principal, until it
+  expires; it bypasses the service's own `--read-only` and limits, but never the agent's mapping, the agent policy
+  or the relay's limits. RFC 8693 token exchange at the relay (a token of the relay's own for the service to use)
+  is the planned follow-up.
 - **Sessions.** Each MCP session belongs to the agent whose token opened it; a token of another agent cannot use it.
   Per session the service makes a key in memory, has the relay sign it for the agent (`clientKind` `agent`), and
   gets a ticket per connection, exactly as the command-line client does; it logs in as the certificate's one
@@ -1651,7 +1659,7 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
   and for that agent only (each agent keeps its own): trust on first use, so a connection that is intercepted the
   first time is trusted from then on, until the service restarts.
 - **Limits.** `--max-sessions` (64) and `--max-sessions-per-agent` (4) at once (more is 429; a request that makes
-  no session gives its place back at once), `--max-calls-per-session` (4 tool calls running at once in a session;
+  no session gives its place back at once), `--max-concurrent-calls` (4 tool calls in flight at once in a session;
   more are answered with an error), `--max-body` (8 MiB), `--idle-timeout` (10m) and `--session-timeout` (1h).
   `--read-only` is as `shellsetu mcp --read-only`.
 - **TLS.** `--tls-cert` and `--tls-key` serve TLS; `--behind-tls` serves plain HTTP when a proxy in front terminates
@@ -1664,7 +1672,7 @@ shellsetu mcp serve --http 0.0.0.0:8443 --relay https://ssh.example.com \
 Every flag has an environment variable for a container's settings: `SHELLSETU_MCP_LISTEN` (`--http`),
 `SHELLSETU_MCP_RELAY` (else `SHELLSETU_SERVER`), `SHELLSETU_MCP_RESOURCE`, `SHELLSETU_MCP_AUTHORIZATION_SERVER`,
 `SHELLSETU_MCP_NAME`, `SHELLSETU_MCP_TLS_CERT`, `SHELLSETU_MCP_TLS_KEY`, `SHELLSETU_MCP_BEHIND_TLS`,
-`SHELLSETU_MCP_MAX_SESSIONS`, `SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT`, `SHELLSETU_MCP_MAX_CALLS_PER_SESSION`,
+`SHELLSETU_MCP_MAX_SESSIONS`, `SHELLSETU_MCP_MAX_SESSIONS_PER_AGENT`, `SHELLSETU_MCP_MAX_CONCURRENT_CALLS`,
 `SHELLSETU_MCP_MAX_BODY`,
 `SHELLSETU_MCP_IDLE_TIMEOUT`, `SHELLSETU_MCP_SESSION_TIMEOUT`, `SHELLSETU_MCP_READ_ONLY`, `SHELLSETU_MCP_KNOWN_HOSTS`
 and `SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS`; a flag given wins.
@@ -1673,7 +1681,8 @@ and `SHELLSETU_MCP_ACCEPT_NEW_HOST_KEYS`; a flag given wins.
 (`https://mcp.example.com/mcp`). The platform's MCP client finds the relay from the 401 and the metadata, presents
 the agent's Workload Authorization Grant at the relay's token endpoint for that resource, and uses the access token
 it gets. The registration in `WAG_CONFIG` names the platform as issuer (its keys, the tenant pin) and lists the
-resource; an entry in `agents` maps the agent to its principal and servers.
+resource, `WAG_RELAY_RESOURCES` names it as fronting the relay, and an entry in `agents` maps the agent to its
+principal and servers.
 
 **Deploying it** (for whoever runs the platform's containers; the image and manifests are theirs): one more
 service, separate from the relay, running the `shellsetu` binary (`make cli` builds it for Linux, macOS and Windows,
@@ -2286,6 +2295,7 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_VAULT_JWT_MOUNT` | unset | Vault's or OpenBao's JWT auth mount for the relay's agents, which trusts the relay's keys: not `VAULT_JWT_MOUNT`. Required with WAG and `CERT_ISSUER` `vault` or `openbao` |
 | `WAG_VAULT_JWT_ROLE` | unset | the role on that mount. Required with it |
 | `WAG_VAULT_SSH_SIGN_PATH` | unset | the SSH secrets engine's sign path for agents' certificates, e.g. `ssh-agents/sign/agents`: not `VAULT_SSH_SIGN_PATH`. Required with `WAG_VAULT_JWT_MOUNT` |
+| `WAG_RELAY_RESOURCES` | unset | the resources, among the registrations' `resources`, whose access tokens the relay's own agent API takes: those of services that front the relay, such as the remote MCP service (`https://mcp.example.com/mcp`); comma-separated canonical https URLs. Unset: the agent API takes no access token (the token endpoint still issues them for every listed resource) ([AI agents with WAG](#ai-agents-with-wag)) |
 | `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m`. No refresh token is issued |
 | `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests one client network (an IPv6 /64, an IPv4 address) may make in a sliding minute, `10` to `6000`; over it the token endpoint answers 429. Raise it for a platform that runs many agents behind few addresses |
 | `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |

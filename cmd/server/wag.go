@@ -26,7 +26,8 @@ func newWAG(ctx context.Context, logger *slog.Logger, cfg *config.WAG) *agentaut
 	authority.Start(ctx)
 	logger.Info("WAG access is on: agents may exchange a Workload Authorization Grant for an access token",
 		"issuer", cfg.Issuer, "token_endpoint", cfg.TokenEndpoint, "registrations", strings.Join(cfg.RegistrationNames, ","),
-		"token_lifetime", cfg.TokenLifetime.String(), "token_requests_per_minute", cfg.TokenRequestsPerMinute, "replay", replayStore(cfg), "signing_key_source", cfg.SigningKey.Source)
+		"token_lifetime", cfg.TokenLifetime.String(), "token_requests_per_minute", cfg.TokenRequestsPerMinute, "replay", replayStore(cfg), "signing_key_source", cfg.SigningKey.Source,
+		"relay_resources", strings.Join(cfg.RelayResources, ","))
 	return authority
 }
 

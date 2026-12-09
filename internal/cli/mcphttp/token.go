@@ -130,10 +130,11 @@ func (k *keySet) refresh(done chan struct{}) {
 	}
 	k.inflight = nil
 	k.mu.Unlock()
-	close(done)
+	// Logged before the waiters are woken: one of them answers at once.
 	if err != nil && k.logger != nil {
 		k.logger(err)
 	}
+	close(done)
 }
 
 // fetch reads the relay's metadata, checks that it is the issuer, and reads its ES256 keys.

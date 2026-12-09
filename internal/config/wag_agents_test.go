@@ -180,3 +180,23 @@ func TestAnAgentsPrincipalMayBeNoPersonsFixedPrincipal(t *testing.T) {
 		}
 	}
 }
+
+func TestTheRelaysOwnResourcesAreListedOnes(t *testing.T) {
+	w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGRelayResources: "https://ssh.example.com/mcp"}))
+	if w == nil || warnings != "" || strings.Join(w.RelayResources, ",") != "https://ssh.example.com/mcp" {
+		t.Fatalf("%+v %q", w, warnings)
+	}
+	if w, _ := wagWarning(wagEnv(t, nil)); w == nil || len(w.RelayResources) != 0 {
+		t.Errorf("unset: %+v", w)
+	}
+	for value, want := range map[string]string{
+		"https://api.example.com/mcp":  "no registration",
+		"https://ssh.example.com/mcp/": "not a canonical https URL",
+		"http://ssh.example.com/mcp":   "not a canonical https URL",
+		"https://SSH.example.com/mcp":  "not a canonical https URL",
+	} {
+		if w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGRelayResources: value})); w != nil || !strings.Contains(warnings, want) {
+			t.Errorf("%s: %+v %q", value, w, warnings)
+		}
+	}
+}

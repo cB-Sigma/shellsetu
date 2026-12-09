@@ -36,7 +36,7 @@ func testAuthority(t *testing.T, issuer *devauth.WAGIssuer, key *ecdsa.PrivateKe
 		"policy": map[string]any{"claims": map[string][]string{"workspace": {"wrkspc_1"}}, "resources": []string{testResource}},
 	})
 	cfg := &config.WAG{Issuer: testIssuer, TokenEndpoint: testIssuer + config.WAGTokenPath, TokenLifetime: 5 * time.Minute,
-		Registrations: []json.RawMessage{registration}, Agents: agents,
+		Registrations: []json.RawMessage{registration}, Agents: agents, RelayResources: []string{testResource},
 		SigningKey: config.RelaySigningKey{Source: config.KeySourceFile, Private: config.NewSigningKey(key)}}
 	authority, err := New(cfg, Options{Now: func() time.Time { return *clock }})
 	if err != nil {
@@ -110,6 +110,11 @@ func TestOnlyTheRelaysOwnCurrentAccessTokensAreTaken(t *testing.T) {
 	checkRefused("a login token", signed(claims, "JWT"))
 	checkRefused("another subject", signed(with(claims, "sub", "wag:other"), accessTokenType))
 	checkRefused("another registration", signed(with(claims, "wag", map[string]string{"registration": "other"}), accessTokenType))
+	// A resource the registration lists that does not front the relay (another API that trusts the relay's keys) is
+	// not the agent API's (WAG_RELAY_RESOURCES).
+	a.resources["agents"] = append(a.resources["agents"], "https://api.example.test/v1")
+	checkRefused("a listed resource that is not the relay's", signed(with(with(claims, "aud", "https://api.example.test/v1"), "wag",
+		map[string]string{"registration": "agents", "agent_id": "agent-1"}), accessTokenType))
 	// A resource only another registration lists is not this token's.
 	a.resources["other"] = []string{"https://other.example.test/mcp"}
 	checkRefused("another registration's resource", signed(with(claims, "aud", "https://other.example.test/mcp"), accessTokenType))

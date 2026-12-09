@@ -18,7 +18,7 @@ import (
 func TestToolCallsAtOnceInASessionAreLimited(t *testing.T) {
 	relay := newFakeRelay(t)
 	relay.targetsGate = make(chan struct{})
-	w := newWorldWith(t, relay, func(s *Settings) { s.MaxCallsPerSession = 1 })
+	w := newWorldWith(t, relay, func(s *Settings) { s.MaxConcurrentCalls = 1 })
 	session, err := w.connect(t, relay.token(t, w.resource, "deploy", nil, nil))
 	if err != nil {
 		t.Fatal(err)
@@ -166,4 +166,21 @@ func errorText(result *mcp.CallToolResult) error {
 		}
 	}
 	return errors.New(text)
+}
+
+func TestTheKnownHostsOfAgentsWithoutSessionsAreForgotten(t *testing.T) {
+	w := newWorld(t, nil)
+	session, err := w.connect(t, w.relay.token(t, w.resource, "deploy", nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, gone := w.service.knownHostsOf("wag:deploy"), w.service.knownHostsOf("wag:backup")
+	w.service.Prune()
+	if w.service.knownHostsOf("wag:deploy") != kept {
+		t.Error("an agent with a session lost its known hosts")
+	}
+	if w.service.knownHostsOf("wag:backup") == gone {
+		t.Error("an agent without a session kept its known hosts")
+	}
+	_ = session.Close()
 }
