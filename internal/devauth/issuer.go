@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -245,6 +246,10 @@ func (i *Issuer) authorize(w http.ResponseWriter, req *http.Request) {
 	query := req.URL.Query()
 	redirect := query.Get(fieldRedirect)
 	problem := i.authorizeProblem(query)
+	back, ok := i.redirectTarget(query.Get(fieldClientID), redirect)
+	if problem == "" && !ok {
+		problem = "redirect_uri is not a URL"
+	}
 	if problem != "" {
 		http.Error(w, "the fake issuer refuses this request: "+problem, http.StatusBadRequest)
 		return
@@ -259,7 +264,6 @@ func (i *Issuer) authorize(w http.ResponseWriter, req *http.Request) {
 		},
 	}
 	i.mu.Unlock()
-	back, _ := url.Parse(redirect)
 	answer := back.Query()
 	answer.Set("code", code)
 	answer.Set(fieldState, query.Get(fieldState))
@@ -292,13 +296,46 @@ func (i *Issuer) nativeClient(client string) bool {
 	return client != "" && (client == i.CLIClientID || client == i.AgentClientID)
 }
 
+// redirectTarget is where authorize sends the browser back to: a native client's loopback address, rebuilt from the
+// parts loopbackRedirect checked; the page's registered redirect where there is one (authorizeProblem has checked the
+// request names it), and the address the request names where none is registered (RedirectURI "" accepts any).
+func (i *Issuer) redirectTarget(client, redirect string) (*url.URL, bool) {
+	if i.nativeClient(client) {
+		return loopbackRedirect(redirect)
+	}
+	if i.RedirectURI != "" {
+		redirect = i.RedirectURI
+	}
+	back, err := url.Parse(redirect)
+	return back, err == nil
+}
+
+// loopbackRedirect is a native client's redirect, http on 127.0.0.1 and a port (RFC 8252, section 7.3), rebuilt from
+// its scheme, port, path and query only: no user information ("http://127.0.0.1:@elsewhere/") and no fragment.
+func loopbackRedirect(redirect string) (*url.URL, bool) {
+	u, err := url.Parse(redirect)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Opaque != "" || u.Fragment != "" || u.Hostname() != "127.0.0.1" {
+		return nil, false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return nil, false
+	}
+	return &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.FormatUint(port, 10), Path: u.Path, RawQuery: u.RawQuery}, true
+}
+
+func isLoopbackRedirect(redirect string) bool {
+	_, ok := loopbackRedirect(redirect)
+	return ok
+}
+
 func (i *Issuer) authorizeProblem(query url.Values) string {
 	redirect := query.Get(fieldRedirect)
 	client := query.Get(fieldClientID)
 	switch {
 	case !i.knownClient(client):
 		return "unknown client_id"
-	case i.nativeClient(client) && !strings.HasPrefix(redirect, "http://127.0.0.1:"):
+	case i.nativeClient(client) && !isLoopbackRedirect(redirect):
 		return "the command-line client's redirect_uri must be a loopback address"
 	case client == i.ClientID && (redirect == "" || (i.RedirectURI != "" && redirect != i.RedirectURI)):
 		return "redirect_uri is not registered"
@@ -491,12 +528,12 @@ func (i *Issuer) clientCredentials(w http.ResponseWriter, form url.Values) {
 
 func (i *Issuer) logout(w http.ResponseWriter, req *http.Request) {
 	i.counted("logout")
-	back := req.URL.Query().Get("post_logout_redirect_uri")
-	if back == "" {
+	// Back to the page's registered address only, never to one the request alone names.
+	if i.RedirectURI == "" || req.URL.Query().Get("post_logout_redirect_uri") != i.RedirectURI {
 		_, _ = w.Write([]byte("signed out"))
 		return
 	}
-	http.Redirect(w, req, back, http.StatusFound)
+	http.Redirect(w, req, i.RedirectURI, http.StatusFound)
 }
 
 // Verify checks a token this issuer signed and returns its claims; ok is false for anything else, or expired.

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -178,7 +179,7 @@ func (t Target) OnPort(port int) Target {
 	if port == 0 || port == sshaddr.OrDefault(t.Port) {
 		return t
 	}
-	if endpoint, ok := sshaddr.ParsePersonal(strings.TrimPrefix(t.ID, PersonalPrefix)); ok && IsPersonal(t) && sshaddr.Valid(port) {
+	if endpoint, ok := sshaddr.ParsePersonal(strings.TrimPrefix(t.ID, PersonalPrefix)); ok && IsPersonal(t) && sshaddr.Valid(port) && port <= math.MaxUint16 {
 		endpoint = netip.AddrPortFrom(endpoint.Addr(), uint16(port))
 		t.ID = PersonalPrefix + sshaddr.PersonalText(endpoint)
 		t.Port = port

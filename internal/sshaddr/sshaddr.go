@@ -5,6 +5,7 @@
 package sshaddr
 
 import (
+	"math"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -38,11 +39,11 @@ func ParsePort(text string) (int, bool) {
 			return 0, false
 		}
 	}
-	port, err := strconv.Atoi(text)
-	if err != nil || !Valid(port) {
+	port, err := strconv.ParseUint(text, 10, 16)
+	if err != nil || !Valid(int(port)) {
 		return 0, false
 	}
-	return port, true
+	return int(port), true
 }
 
 // Display is host as people read it with its port: host alone on port 22 (or none), "host:port" otherwise, and
@@ -108,7 +109,7 @@ func explicitPort(text string) (int, bool) {
 
 // withPort is addr (unmapped) on port, refusing an address with a zone.
 func withPort(addr netip.Addr, port int) (netip.AddrPort, bool) {
-	if addr.Zone() != "" {
+	if addr.Zone() != "" || port < 1 || port > math.MaxUint16 {
 		return netip.AddrPort{}, false
 	}
 	return netip.AddrPortFrom(addr.Unmap(), uint16(port)), true
