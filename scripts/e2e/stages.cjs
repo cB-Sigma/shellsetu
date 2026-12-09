@@ -880,6 +880,18 @@ module.exports = {
 			return { file, hash: writeRandomFile(file, bytes) };
 		};
 		const BIG = 50 * MiB;
+		// A transfer the test acts on while it runs (cancels it, closes its tab, switches away and back) is held on the
+		// server meanwhile: no SFTP request is answered until the step is done, so the transfer is still under way
+		// however fast this machine moves bytes. Without it, a fast transfer could end before the step, and the step
+		// then found no Cancel button, or no status bar badge to click.
+		const held = async step => {
+			fs.writeFileSync(env.dev.file("sftp-hold"), "");
+			try {
+				return await step();
+			} finally {
+				fs.rmSync(env.dev.file("sftp-hold"), { force: true });
+			}
+		};
 
 		await row("hello.txt").waitFor();
 		const picker = page.locator(".files-actions input[type=file]:not([webkitdirectory])");
@@ -948,7 +960,7 @@ module.exports = {
 			await page.getByRole("button", { name: "Download selected" }).click();
 			const download = await downloading;
 			await until("some of it to arrive", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await page.getByRole("button", { name: "Cancel big-50.bin" }).click();
+			await held(() => page.getByRole("button", { name: "Cancel big-50.bin" }).click());
 			await finished("big-50.bin", "cancelled");
 			assert((await download.failure()) !== null, "the browser's download finished although it was cancelled");
 		});
@@ -956,7 +968,7 @@ module.exports = {
 			const second = make("cancel-me.bin", BIG);
 			await picker.setInputFiles(second.file);
 			await until("some of it to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await page.getByRole("button", { name: "Cancel cancel-me.bin" }).click();
+			await held(() => page.getByRole("button", { name: "Cancel cancel-me.bin" }).click());
 			await finished("cancel-me.bin", "cancelled");
 			const partial = path.join(root, "cancel-me.bin");
 			assert(fs.existsSync(partial) && fs.statSync(partial).size < BIG, "expected a partial file on the server");
@@ -972,7 +984,7 @@ module.exports = {
 			const partialButtons = () => rows.getByRole("button", { name: "Delete the partial file" }).count();
 			await picker.setInputFiles(again.file);
 			await until("some of it to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await page.getByRole("button", { name: "Cancel again.bin" }).click();
+			await held(() => page.getByRole("button", { name: "Cancel again.bin" }).click());
 			await finished("again.bin", "cancelled");
 			assert((await partialButtons()) === 1, "the cancelled upload does not offer to delete its partial file");
 			const left = fs.statSync(remote).size;
@@ -991,7 +1003,7 @@ module.exports = {
 			await picker.setInputFiles(again.file);
 			await page.locator("dialog").getByRole("button", { name: "Replace" }).click();
 			await until("some of the third to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 2 * 1024 * 1024), 30000, 10);
-			await page.getByRole("button", { name: "Cancel again.bin" }).click();
+			await held(() => page.getByRole("button", { name: "Cancel again.bin" }).click());
 			await finished("again.bin", "cancelled");
 			fs.writeFileSync(remote, Buffer.alloc(BIG + 5, 7));
 			await rows.getByRole("button", { name: "Delete the partial file" }).click();
@@ -1006,19 +1018,22 @@ module.exports = {
 			const files = [make("par-1.bin", 24 * MiB), make("par-2.bin", 24 * MiB), make("par-3.bin", 24 * MiB), make("par-4.bin", 2 * MiB)];
 			await picker.setInputFiles(files.map(f => f.file));
 			await until("three active transfers", () => page.evaluate(() => window.shellSetuDebug.transfers().filter(item => item.status === "active").length === 3), 20000, 10);
-			assert((await status("par-4.bin")) === "queued", "the fourth transfer did not wait its turn");
-			assert(/3 transfers|4 transfers/.test(await app.statusBar()), `the status bar does not count the transfers: ${await app.statusBar()}`);
-			await app.shot("11-three-transfers");
-			// Away to another host's terminal while they run: the Files tab says it is busy, and the status bar leads back.
-			await app.host("other").locator(".host-main").click();
-			await app.answerHostKey();
-			await app.waitConnected();
-			await app.run("echo meanwhile");
-			await app.waitTerminal(/^meanwhile$/m);
 			const busy = app.tab("files", "dev");
-			assert((await busy.locator(".tab-transfers").count()) === 1 && /transferring/.test(await busy.getAttribute("aria-label")), "the Files tab in the background does not show its transfers");
-			await page.locator(".statusbar").getByRole("button", { name: /transfers?$/ }).click();
-			await until("the Files tab in front again", async () => (await busy.getAttribute("aria-selected")) === "true");
+			// Held while the test looks at them, goes to another tab and comes back by the status bar: all three still run.
+			await held(async () => {
+				assert((await status("par-4.bin")) === "queued", "the fourth transfer did not wait its turn");
+				assert(/3 transfers|4 transfers/.test(await app.statusBar()), `the status bar does not count the transfers: ${await app.statusBar()}`);
+				await app.shot("11-three-transfers");
+				// Away to another host's terminal while they run: the Files tab says it is busy, and the status bar leads back.
+				await app.host("other").locator(".host-main").click();
+				await app.answerHostKey();
+				await app.waitConnected();
+				await app.run("echo meanwhile");
+				await app.waitTerminal(/^meanwhile$/m);
+				assert((await busy.locator(".tab-transfers").count()) === 1 && /transferring/.test(await busy.getAttribute("aria-label")), "the Files tab in the background does not show its transfers");
+				await page.locator(".statusbar").getByRole("button", { name: /transfers?$/ }).click();
+				await until("the Files tab in front again", async () => (await busy.getAttribute("aria-selected")) === "true");
+			});
 			for (const f of files) await finished(path.basename(f.file));
 			for (const f of files) assert((await sha256File(path.join(root, path.basename(f.file)))) === f.hash, `${path.basename(f.file)} differs on the server`);
 			await row("par-4.bin").waitFor();
@@ -1029,13 +1044,16 @@ module.exports = {
 			const again = make("closing.bin", BIG);
 			await picker.setInputFiles(again.file);
 			await until("some of it to be sent", () => page.evaluate(() => (window.shellSetuDebug.transfers().at(-1)?.transferred ?? 0) > 1024 * 1024), 30000, 10);
-			await page.getByRole("button", { name: "Close files dev" }).click();
 			const question = page.locator("dialog", { hasText: "Close the files on dev?" });
-			await question.waitFor();
-			assert(/The transfer in progress is stopped/.test(await question.innerText()), `the question reads: ${await question.innerText()}`);
-			await question.getByRole("button", { name: "Cancel" }).click();
-			assert((await app.tabs()).join() === "files:dev,terminal:other", `tabs: ${await app.tabs()}`);
-			await page.getByRole("button", { name: "Cancel closing.bin" }).click();
+			// Held from the question until it is cancelled: the transfer is in progress for all of it.
+			await held(async () => {
+				await page.getByRole("button", { name: "Close files dev" }).click();
+				await question.waitFor();
+				assert(/The transfer in progress is stopped/.test(await question.innerText()), `the question reads: ${await question.innerText()}`);
+				await question.getByRole("button", { name: "Cancel" }).click();
+				assert((await app.tabs()).join() === "files:dev,terminal:other", `tabs: ${await app.tabs()}`);
+				await page.getByRole("button", { name: "Cancel closing.bin" }).click();
+			});
 			await finished("closing.bin", "cancelled");
 			await page.getByRole("button", { name: "Close files dev" }).click();
 			assert(/Nothing on the server changes/.test(await question.innerText()), `the question reads: ${await question.innerText()}`);

@@ -53,7 +53,8 @@ async function main() {
 	const env = { work, browser: null, base: "", servers: [], numbers };
 
 	// Two SSH servers that accept the same identity (one CA, one user key) and present different host keys.
-	const dev = new DevSSHD({ port: await freePort(), credentials: path.join(work, "dev"), root: path.join(work, "dev-root") });
+	// Its SFTP pauses while dev/sftp-hold exists (devsshd -sftp-hold): the transfers group holds a transfer it acts on.
+	const dev = new DevSSHD({ port: await freePort(), credentials: path.join(work, "dev"), root: path.join(work, "dev-root"), extra: ["-sftp-hold", path.join(work, "dev", "sftp-hold")] });
 	// `other` signs its certificate for the user "deploy": the same key signs in there under another name.
 	const other = new DevSSHD({ port: await freePort(), credentials: path.join(work, "other"), root: path.join(work, "other-root"), user: "deploy" });
 	for (const server of [dev, other]) fs.mkdirSync(server.root, { recursive: true });

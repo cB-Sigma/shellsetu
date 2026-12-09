@@ -12,7 +12,8 @@
 // suggestions: -history writes a file's lines to .bash_history in the served directory, -sudo-password installs
 // bin/fakesudo and bin/fakeagain there (they ask for that password, the first the way sudo does), -exec-log appends
 // the command line of every exec request to a file, and -exec-path sets the PATH such commands run with (an empty
-// directory shows that a command starts no program but its shell). Development only: it listens on 127.0.0.1 and must never be deployed.
+// directory shows that a command starts no program but its shell). -sftp-hold <file> pauses SFTP while that file
+// exists (the end-to-end suite holds a transfer it acts on). Development only: it listens on 127.0.0.1 and must never be deployed.
 package main
 
 import (
@@ -44,6 +45,7 @@ func main() {
 	sudoPassword := flag.String("sudo-password", "", "install bin/fakesudo and bin/fakeagain, which ask for this password (the first the way sudo does)")
 	execLog := flag.String("exec-log", "", "file to append the command line of every exec request to, after the number of its connection")
 	execPath := flag.String("exec-path", "", "PATH for the commands of exec requests (default: the server's own)")
+	sftpHold := flag.String("sftp-hold", "", "file whose existence pauses SFTP: no request is read while it exists (to act on a transfer in progress)")
 	flag.Parse()
 	if *dir == "" {
 		fmt.Fprintln(os.Stderr, logPrefix+" -dir is required")
@@ -60,7 +62,7 @@ func main() {
 	default:
 		options.Password = *password
 	}
-	options.SudoPassword, options.ExecPath = *sudoPassword, *execPath
+	options.SudoPassword, options.ExecPath, options.SFTPHold = *sudoPassword, *execPath, *sftpHold
 	if *history != "" {
 		text, err := os.ReadFile(*history)
 		if err != nil {

@@ -2821,7 +2821,9 @@ For the terminal's suggestions: `-history <file>` makes that file the served dir
 `-sudo-password <password>` installs `bin/fakesudo` there (it asks `[sudo] password for <user>:` without echo, as
 sudo does, and says whether the answer was that password; it runs nothing), `-exec-log <file>` appends the command
 line of every exec request to a file (after the number of the connection that sent it), and `-exec-path <dir>` sets the `PATH` exec requests run with (an empty folder
-shows that a command starts no program).
+shows that a command starts no program). `-sftp-hold <file>` pauses SFTP while that file exists: no request is read
+until it is removed, so a transfer stays under way however fast the machine is (the end-to-end suite holds the
+transfers it cancels or switches away from).
 
 **Production's relay dials the port an entry names**, so `SSH_TARGETS=dev=127.0.0.1:2222` reaches the development
 server above. Or use the end-to-end suite's server, which is the real

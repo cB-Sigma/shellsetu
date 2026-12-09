@@ -22,8 +22,9 @@ const (
 )
 
 // fakeDNS is a DNS server on loopback that answers A with 192.0.2.10 and AAAA with 2001:db8::10 for any name, or with
-// the code given for that family (0: the address).
-func fakeDNS(t *testing.T, aCode, aaaaCode int) string {
+// the code given for that family (0: the address); with lateFamily, that family's answers (1 for A, 28 for AAAA) are
+// sent 50 ms late, so that the other family's answer always arrives first.
+func fakeDNS(t *testing.T, aCode, aaaaCode int, lateFamily ...uint16) string {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -37,19 +38,36 @@ func fakeDNS(t *testing.T, aCode, aaaaCode int) string {
 			if err != nil {
 				return
 			}
-			_, _ = conn.WriteTo(dnsAnswer(buffer[:n], aCode, aaaaCode), from)
+			answer := dnsAnswer(buffer[:n], aCode, aaaaCode)
+			if len(lateFamily) > 0 && queryType(buffer[:n]) == lateFamily[0] {
+				go func() {
+					time.Sleep(50 * time.Millisecond)
+					_, _ = conn.WriteTo(answer, from)
+				}()
+				continue
+			}
+			_, _ = conn.WriteTo(answer, from)
 		}
 	}()
 	return conn.LocalAddr().String()
 }
 
-// dnsAnswer is the answer to the query q.
-func dnsAnswer(q []byte, aCode, aaaaCode int) []byte {
+// questionEnd is where the name of query q's question ends (its zero byte).
+func questionEnd(q []byte) int {
 	i := 12
 	for q[i] != 0 {
 		i += int(q[i]) + 1
 	}
-	qtype := binary.BigEndian.Uint16(q[i+1:])
+	return i
+}
+
+// queryType is the type query q asks for (1: A, 28: AAAA).
+func queryType(q []byte) uint16 { return binary.BigEndian.Uint16(q[questionEnd(q)+1:]) }
+
+// dnsAnswer is the answer to the query q.
+func dnsAnswer(q []byte, aCode, aaaaCode int) []byte {
+	i := questionEnd(q)
+	qtype := queryType(q)
 	code, data := 0, []byte(nil)
 	switch qtype {
 	case 1:
@@ -104,6 +122,37 @@ func TestAPartialDNSAnswerIsNoAnswer(t *testing.T) {
 			}
 			if status != c.want {
 				t.Errorf("%d %s; want %d", status, recorder.Body, c.want)
+			}
+		})
+	}
+}
+
+// TestAFamilyThatFailedIsNoAnswerWhicheverAnswersLast: one family's SERVFAIL and the other's no data refuse the chosen
+// port whichever arrives first. Go's resolver, asked for both families in one lookup, answered with the error of the
+// one that arrived last: "no such host" when the no-data answer came second, which passed for a name without any
+// address (and let the port through).
+func TestAFamilyThatFailedIsNoAnswerWhicheverAnswersLast(t *testing.T) {
+	for name, c := range map[string]struct {
+		a, aaaa int
+		late    uint16
+	}{
+		"A SERVFAIL first, AAAA no data last": {rcodeServFail, rcodeNoData, 28},
+		"AAAA no data first, A SERVFAIL last": {rcodeServFail, rcodeNoData, 1},
+		"AAAA SERVFAIL first, A no data last": {rcodeNoData, rcodeServFail, 1},
+		"A no data first, AAAA SERVFAIL last": {rcodeNoData, rcodeServFail, 28},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := fakeDNS(t, c.a, c.aaaa, c.late)
+			relay := NewRelay(newLogger(&lockedBuffer{}), []Target{{Name: "a", Host: "2001:db8::10"}, {Name: "b", Host: "tenant-b.example.com", Port: 2202}}, 4, nil)
+			relay.ownAddresses = func() []netip.Addr { return nil }
+			relay.knownWait = 5 * time.Second
+			relay.knownNet = strictResolverDialling(func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var dialer net.Dialer
+				return dialer.DialContext(ctx, "udp", server)
+			})
+			recorder := httptest.NewRecorder()
+			if _, ok := relay.granted(recorder, httptest.NewRequest(http.MethodGet, relayPath+"?target=a&port=2202", nil), true); ok || recorder.Code != http.StatusServiceUnavailable {
+				t.Errorf("%v %d %s; want 503", ok, recorder.Code, recorder.Body)
 			}
 		})
 	}
