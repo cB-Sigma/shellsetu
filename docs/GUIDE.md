@@ -2079,20 +2079,27 @@ clients' secret hashes:
 
 - **`verifier`**: oauth-wag's ID-JAG verifier. Its `issuer` is the relay's (`https://PUBLIC_HOST`) and its
   `resources` are the resources access tokens may be for, each in `WAG_RELAY_RESOURCES`. `allow_loopback` is for a
-  development relay on loopback only.
+  development relay on loopback only. `single_use` may be left out or be `true`, never `false`: every ID-JAG is
+  taken once (its `jti`), so that a captured one cannot be replayed until it expires.
 - **`registrations`**: your identity providers, in oauth-wag's shape: issuer, keys, tenant (`multi_tenant` with the
   tenants allowed), `trust_email`, policy.
 - **`clients`**: the clients that may present an ID-JAG, each by a `client_id` that is not a URL. Prefer
   `private_key_jwt` (`jwks` or an https `jwks_uri`): no shared secret, and each assertion is single use, for the
   relay's issuer identifier as its only audience, and lives a minute or so. `client_secret_basic` takes the secret in
-  `Authorization: Basic` only (never in the form: `client_secret_post` is refused); the file holds its Argon2id hash,
+  `Authorization: Basic` only (never in the form: `client_secret_post` is refused), the client ID and secret each
+  form-urlencoded as RFC 6749 says (a secret from `openssl rand -base64` has `+`, `/` and `=` to encode: `curl -u`
+  does not, so prefer a hex secret, `openssl rand -hex 32`, or encode it); the file holds its Argon2id hash,
   which `shellsetu hash-secret` makes from standard input (it refuses a secret under 32 characters):
-  `openssl rand -base64 48 | tee client-secret.txt | shellsetu hash-secret`. A hash of your own making is taken
+  `openssl rand -hex 32 | tee client-secret.txt | shellsetu hash-secret`. A hash of your own making is taken
   within bounds only: memory 19 MiB (`m=19456`) to 64 MiB (`m=65536`), 2 to 4 passes (`t`), 1 to 4 lanes (`p`).
-  The relay checks at most one secret per CPU at once; a request beyond that is refused at once with 503
-  `temporarily_unavailable` (`client_auth_busy`) and `Retry-After: 1`, never queued, and the client tries again. A secret for an unknown
-  client is checked all the same, against the costliest configured parameters, so that the time taken does not tell
-  which clients exist.
+  Give every client the same parameters (`shellsetu hash-secret`'s): a secret for an unknown client is checked all
+  the same, against the costliest configured parameters, so that the time taken does not tell which clients exist,
+  and that holds only when no known client is cheaper. The relay checks at most as many secrets at once as Go may run
+  threads (`GOMAXPROCS`, which follows a container's CPU quota), and never more than 4, so at most 256 MiB; a request
+  beyond that is refused at once with 503 `temporarily_unavailable` (`client_auth_busy`) and `Retry-After: 1`, never
+  queued, and the client tries again. For `private_key_jwt`, what is left to see: a client the file does not list is
+  refused sooner than a known one whose assertion fails, and a known client whose `jwks_uri` cannot be fetched is
+  answered 503; both answers otherwise say the same. Inline `jwks` avoid the second.
 - **`cimd`** (optional): oauth-wag's Client ID Metadata Document settings, to take clients identified by an https URL
   whose metadata names their keys. Only `private_key_jwt` (`auth_methods` exactly `["private_key_jwt"]`): a client
   that authenticates as `none` is never taken.
@@ -2101,7 +2108,9 @@ clients' secret hashes:
   `trust_email`, and a verified email in the assertion. Emails are plain ASCII and compared exactly, ignoring the
   case of ASCII letters only: no Unicode lookalike (the Kelvin sign for K) matches, and an assertion's email that is
   not plain ASCII links nobody. `user` is the person's sign-in name at the relay, never one that reads as `wag:…`
-  (folded as the relay folds names). A user with no link is refused (`user_unknown`).
+  (folded as the relay folds names). A sub link always wins over an email link, whatever their order in the file:
+  when the provider's user matches a `sub` link and an email link to different people, the `sub` link's person it
+  is (and a token issued by the email link stops working). A user with no link is refused (`user_unknown`).
 
 Set `IDJAG_CONFIG=/etc/shellsetu/idjag.json`. Anything that cannot be used leaves ID-JAG off with a startup warning
 ending `ID-JAG is off until it is fixed (WAG is not affected)`; WAG works on, and nothing ever widens.
@@ -2117,7 +2126,8 @@ curl -u "ops-bot:$(cat client-secret.txt)" https://ssh.example.com/api/v1/oauth/
 
 The access token is the relay's (`typ` `at+jwt`), for that one resource, with `sub` the linked person, `act`
 `{"sub": "<client_id>"}` and an `idjag` claim naming the grant's registration, issuer, tenant, subject and client. It
-lives `WAG_TOKEN_LIFETIME` at most, and never longer than the grant has left (a grant with no time left is refused,
+lives `WAG_TOKEN_LIFETIME` at most, and never longer than the grant has left. Its `scope` is the grant's, for the
+record: it grants nothing beyond what the person may do via the client anyway (a grant with no time left is refused,
 `expired`); there is no refresh token. A failed client authentication is 401 `invalid_client` with one description
 whatever the cause, `client authentication failed` (an unknown client, a wrong secret or assertion, the wrong method:
 the `ID-JAG refused` log line has the reason and detail), with `WWW-Authenticate: Basic realm="shellsetu"` when Basic
@@ -2129,7 +2139,8 @@ The relay takes the access token on the agent API as **the person, via the clien
 person's link in `IDJAG_CONFIG` again on every use (remove either and the token stops working at once):
 
 - the person's own servers: the access service, where there is one, is asked about the person, as an agent's
-  session (`AGENT_TARGETS` and `AGENT_REQUIRE_ACCESS_POLICY` apply), and the agent limits are the person's;
+  session (`AGENT_TARGETS` and `AGENT_REQUIRE_ACCESS_POLICY` apply), and the agent limits are the person's: one set
+  of limits per linked person, shared by all of their clients (and the agent app);
 - logs, events and tickets name both: `user=ada@example.com via_client=ops-bot`, the events' `viaClient`;
 - refused (403 `via_client_not_allowed`): personal connections, the AI suggestions, and anything where the mesh must
   check the person's device, which a client is not. The keychain and the command-line sign-in never take the relay's
@@ -2187,8 +2198,8 @@ vault write ssh-clients/roles/people - <<'EOF'
   "allowed_users": "ops,deploy",
   "allow_user_key_ids": true,
   "default_extensions": { "permit-pty": "" },
-  "ttl": "10m",
-  "max_ttl": "10m"
+  "ttl": "5m",
+  "max_ttl": "5m"
 }
 EOF
 vault read -field=public_key ssh-clients/config/ca    # for the servers' TrustedUserCAKeys
@@ -2199,7 +2210,10 @@ and sets `IDJAG_ISSUER_AUDIENCE=shellsetu-people-via-clients`, `IDJAG_VAULT_JWT_
 commands with `bao`. The role takes only the relay's tokens for people via clients (`token_use`, `act` and the
 audience: the agents' login tokens and the access tokens have neither), and its SSH role signs only the person
 policy's principals: list `VAULT_SSH_PRINCIPALS`'s in `allowed_users` (`ops,deploy` here). The login token names them
-too (`principals`), for the log; OpenBao does not render a list from a claim, so the role lists them itself.
+too (`principals`), for the log; OpenBao does not render a list from a claim, so the role lists them itself. The
+certificate lives as long as the SSH role's `ttl` says (the login token's minute does not bound it): keep it at or
+below `WAG_TOKEN_LIFETIME` for this role (`5m` here, the default; step-ca's `--ssh-user-max-dur` likewise). The relay's own CA
+bounds it by the access token itself.
 
 #### The provisioner for people via clients in step-ca
 
@@ -2214,7 +2228,7 @@ cat > clients-ssh.tpl <<'EOF'
 EOF
 step ca provisioner add people-via-clients --type OIDC --client-id shellsetu-people-via-clients --client-secret unused \
   --configuration-endpoint "https://ssh.example.com/.well-known/openid-configuration" \
-  --ssh-template clients-ssh.tpl --ssh-user-default-dur 10m --ssh-user-max-dur 10m
+  --ssh-template clients-ssh.tpl --ssh-user-default-dur 5m --ssh-user-max-dur 5m
 ```
 
 then restarts step-ca and sets `IDJAG_ISSUER_AUDIENCE=shellsetu-people-via-clients`.
@@ -2256,7 +2270,7 @@ policy does not name). Those of ID-JAG:
 | `client_auth_method` | a secret in the form (`client_secret_post`), two methods at once, an `Authorization` that is not Basic, or Basic for a `private_key_jwt` client |
 | `client_unknown` | a client `IDJAG_CONFIG` does not list (for a URL: no `cimd` settings) |
 | `client_secret_invalid` | the wrong secret |
-| `client_auth_busy` | 503 `temporarily_unavailable` with `Retry-After: 1`: as many client secrets as the relay checks at once (one per CPU) are being checked; the client tries again a second later |
+| `client_auth_busy` | 503 `temporarily_unavailable` with `Retry-After: 1`: as many client secrets as the relay checks at once (`GOMAXPROCS`, at most 4) are being checked; the client tries again a second later |
 | `client_mismatch` | the authenticated client is not the grant's `client_id` |
 | `client_not_allowed` | the registration's policy does not allow this client |
 | `actor_token_unsupported`, `dpop_unsupported` | an `actor_token` or a DPoP proof, which the relay does not take |
@@ -2882,7 +2896,7 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_TOKEN_REQUESTS_PER_MINUTE` | `120` | token requests one client network (an IPv6 /64, an IPv4 address) may make in a sliding minute, `10` to `6000`; over it the token endpoint answers 429. Raise it for a platform that runs many agents behind few addresses |
 | `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |
 | `RELAY_REPLICAS` | `1` | how many relays run behind one address. Above 1, WAG stays off without `WAG_REPLAY_REDIS_URL` |
-| `IDJAG_CONFIG` | unset | path to a JSON file `{"verifier": ..., "registrations": [...], "clients": [...], "links": [...]}` (and optionally `"cimd"`): ID-JAG, for clients acting for a person of yours ([Agents acting for a person (ID-JAG)](#agents-acting-for-a-person-id-jag)). A regular file only its owner and group may read. Client secret hashes are Argon2id within 64 MiB, 4 passes and 4 lanes; the relay checks one secret per CPU at once and answers 503 beyond that. Needs WAG on, and each verifier resource in `WAG_RELAY_RESOURCES`; anything wrong leaves ID-JAG off, never WAG |
+| `IDJAG_CONFIG` | unset | path to a JSON file `{"verifier": ..., "registrations": [...], "clients": [...], "links": [...]}` (and optionally `"cimd"`): ID-JAG, for clients acting for a person of yours ([Agents acting for a person (ID-JAG)](#agents-acting-for-a-person-id-jag)). A regular file only its owner and group may read. Client secret hashes are Argon2id within 64 MiB, 4 passes and 4 lanes; the relay checks at most `GOMAXPROCS` (and never more than 4) secrets at once and answers 503 beyond that. `single_use` cannot be turned off. Needs WAG on, and each verifier resource in `WAG_RELAY_RESOURCES`; anything wrong leaves ID-JAG off, never WAG |
 | `IDJAG_ISSUER_AUDIENCE` | unset | the audience of the login tokens the relay makes for people via clients' certificates: the Vault or OpenBao role's `bound_audiences`, or step-ca's provisioner's client ID. An audience of its own: never `WAG_ISSUER_AUDIENCE`, a resource, the relay's address, or the sign-in's client ID or audience. Required with ID-JAG and `CERT_ISSUER` `vault`, `openbao` or `step-ca` |
 | `IDJAG_VAULT_JWT_MOUNT` | unset | Vault's or OpenBao's JWT auth mount for people via clients, which trusts the relay's keys: neither `VAULT_JWT_MOUNT` nor `WAG_VAULT_JWT_MOUNT`. Required with ID-JAG and `CERT_ISSUER` `vault` or `openbao` |
 | `IDJAG_VAULT_JWT_ROLE` | unset | the role on that mount. Required with it |

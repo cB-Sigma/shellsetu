@@ -178,6 +178,9 @@ type verifierShape struct {
 	Issuer        string   `json:"issuer"`
 	Resources     []string `json:"resources"`
 	AllowLoopback bool     `json:"allow_loopback"`
+	// SingleUse is oauth-wag's single_use: absent (its default, true) or true only. false would let a captured
+	// ID-JAG be replayed until it expires.
+	SingleUse *bool `json:"single_use"`
 }
 
 // idjagSettings checks the file's parts in order and answers the settings, or the first problem.
@@ -217,6 +220,8 @@ func verifierProblem(verifier verifierShape, w *WAG) string {
 		return "has a verifier that lists no resources"
 	case verifier.AllowLoopback && !loopbackIssuer(w.Issuer):
 		return "allows loopback identity providers on a relay that is not itself on loopback: that is for development only"
+	case verifier.SingleUse != nil && !*verifier.SingleUse:
+		return "turns single_use off: each ID-JAG must be used once, or a captured one could be replayed until it expires"
 	}
 	for _, resource := range verifier.Resources {
 		if !slices.Contains(w.RelayResources, resource) {

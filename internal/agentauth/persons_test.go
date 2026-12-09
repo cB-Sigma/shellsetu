@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -387,4 +388,73 @@ func TestTheAccessTokenNeverOutlivesTheGrant(t *testing.T) {
 	}
 	spent := basicRequest(w.grant(t, "u-ada", testBasicApp, idjag.WithNow(time.Now().Add(-70*time.Second)), idjag.WithTTL(time.Minute)), testSecret)
 	refusedWith(t, w.authority, "a grant that expired within the clock skew", spent, wag.ReasonExpired)
+}
+
+func TestSecretChecksAtOnceFollowGOMAXPROCSUpToACap(t *testing.T) {
+	before := runtime.GOMAXPROCS(64)
+	defer runtime.GOMAXPROCS(before)
+	if n := secretChecks(); n != maxSecretChecks {
+		t.Errorf("64 processors: %d at once", n)
+	}
+	runtime.GOMAXPROCS(1)
+	if n := secretChecks(); n != 1 {
+		t.Errorf("one processor (a one-CPU container): %d at once", n)
+	}
+	if w := newPersonWorld(t, nil); cap(w.authority.persons.checks) != 1 {
+		t.Errorf("the authority checks %d at once on one processor", cap(w.authority.persons.checks))
+	}
+}
+
+func TestAnIDJAGIsUsedOnce(t *testing.T) {
+	w := newPersonWorld(t, nil)
+	grant := w.grant(t, "u-ada", testKeyApp)
+	if _, err := w.authority.ExchangeForPerson(context.Background(), w.keyRequest(t, grant)); err != nil {
+		t.Fatal(err)
+	}
+	refusedWith(t, w.authority, "the same ID-JAG with a fresh client assertion", w.keyRequest(t, grant), wag.ReasonReplay)
+}
+
+// emailWorld is the authority with a registration that trusts email and ada linked by her address.
+func emailWorld(t *testing.T, w *personWorld, links ...config.IDJAGLink) *Authority {
+	t.Helper()
+	return w.with(t, func(settings *config.IDJAG) {
+		registration, _ := json.Marshal(map[string]any{"id": "corp", "issuer": testIdP, "jwks": w.idp.JWKS(), "policy": map[string]any{}, "trust_email": true})
+		settings.Registrations, settings.Links = []json.RawMessage{registration}, links
+	})
+}
+
+func TestAnEmailLinkNeedsAVerifiedEmail(t *testing.T) {
+	w := newPersonWorld(t, nil)
+	a := emailWorld(t, w, config.IDJAGLink{Registration: "corp", ByEmail: true, Email: "ada@example.com", User: "ada"})
+	for name, claims := range map[string]map[string]any{"email_verified false": {"email_verified": false}, "no email_verified": {}} {
+		request := basicRequest(w.grant(t, "u-x", testBasicApp, idjag.WithEmail("ada@example.com"), idjag.WithClaims(claims)), testSecret)
+		refusedWith(t, a, name, request, idjag.ReasonUserUnknown)
+	}
+}
+
+func TestASubLinkWinsOverAnEmailLink(t *testing.T) {
+	w := newPersonWorld(t, nil)
+	email := config.IDJAGLink{Registration: "corp", ByEmail: true, Email: "ada@example.com", User: "ada"}
+	sub := config.IDJAGLink{Registration: "corp", Subject: "u-1", User: "bob"}
+	for name, links := range map[string][]config.IDJAGLink{"email link first": {email, sub}, "sub link first": {sub, email}} {
+		a := emailWorld(t, w, links...)
+		request := basicRequest(w.grant(t, "u-1", testBasicApp, idjag.WithEmail("ada@example.com"), idjag.WithClaims(map[string]any{"email_verified": true})), testSecret)
+		token, err := a.ExchangeForPerson(context.Background(), request)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if person, err := a.VerifyPersonToken(token.AccessToken); err != nil || person.User != "bob" {
+			t.Errorf("%s: %+v %v", name, person, err)
+		}
+	}
+	// A token issued by an email link stops working once a sub link makes the same user someone else.
+	emailOnly := emailWorld(t, w, email)
+	token, err := emailOnly.ExchangeForPerson(context.Background(),
+		basicRequest(w.grant(t, "u-1", testBasicApp, idjag.WithEmail("ada@example.com"), idjag.WithClaims(map[string]any{"email_verified": true})), testSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := emailWorld(t, w, email, sub).VerifyPersonToken(token.AccessToken); err == nil {
+		t.Error("ada's token held although a sub link now makes that user bob")
+	}
 }

@@ -61,5 +61,5 @@ forwarded, and the limits.
 For a client that acts **for a person of yours** rather than as an agent of its own, the relay also takes ID-JAG: an
 identity assertion your identity provider signs for the person and the client, which authenticates itself. See
 [Agents acting for a person (ID-JAG)](../GUIDE.md#agents-acting-for-a-person-id-jag). Clients always
-authenticate (a key, or a secret kept as a bounded Argon2id hash and checked one per CPU at once); every failure
+authenticate (a key, or a secret kept as a bounded Argon2id hash and with at most 4 checks at once); every failure
 answers the same `client authentication failed`, and the access token never outlives the person's assertion.
