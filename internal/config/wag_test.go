@@ -185,19 +185,73 @@ func TestTheSigningKeyNeverPrints(t *testing.T) {
 func TestWAGConfigIsChecked(t *testing.T) {
 	issuerOnly := testRegistration(t)
 	issuerOnly["policy"] = map[string]any{"resources": []string{"https://ssh.example.com/mcp"}}
-	claudeTagWithoutOrg := map[string]any{"id": "tag", "profile": "claude-tag", "policy": map[string]any{"subjects": []string{"x"}}}
+	claudeTagWithoutOrg := map[string]any{"id": "tag", "profile": "claude_tag", "policy": map[string]any{"subjects": []string{"x"}, "resources": []string{"https://ssh.example.com/mcp"}}}
 	cases := map[string]string{
 		"":                      "WAG_CONFIG is not set",
 		"/nonexistent/wag.json": "cannot be read",
-		writeWAGFile(t, "a.json", []byte("[]"), 0o644):                             "not a JSON object",
-		writeWAGFile(t, "b.json", []byte(`{"registrations":[],"extra":1}`), 0o644): "not a JSON object",
+		writeWAGFile(t, "a.json", []byte("[]"), 0o644):                             "not one JSON object",
+		writeWAGFile(t, "b.json", []byte(`{"registrations":[],"extra":1}`), 0o644): "not one JSON object",
 		writeWAGFile(t, "c.json", []byte(`{"registrations":[]}`), 0o644):           "lists no registrations",
 		wagConfigFile(t, issuerOnly):                                               "is refused",
-		wagConfigFile(t, claudeTagWithoutOrg):                                      "is refused",
+		wagConfigFile(t, claudeTagWithoutOrg):                                      "tenant_required",
 	}
 	for path, want := range cases {
 		if w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGConfig: path})); w != nil || !strings.Contains(warnings, want) {
 			t.Errorf("%q: %+v, want %q in %q", path, w, want, warnings)
 		}
+	}
+}
+
+func TestRelayReplicasMustBeAPositiveInteger(t *testing.T) {
+	for _, value := range []string{"three", "3x", "0", "-1", "1.5"} {
+		if w, warnings := wagWarning(wagEnv(t, map[string]string{keyRelayReplicas: value, keyWAGReplayRedis: "redis://redis:6379"})); w != nil ||
+			!strings.Contains(warnings, "RELAY_REPLICAS") {
+			t.Errorf("%q: %+v, %q", value, w, warnings)
+		}
+	}
+}
+
+func TestEveryRegistrationMustListItsResources(t *testing.T) {
+	noResources := testRegistration(t)
+	noResources["id"] = "open"
+	noResources["policy"] = map[string]any{"claims": map[string][]string{"workspace": {"wrkspc_1"}}}
+	path := wagConfigFile(t, testRegistration(t), noResources)
+	if w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGConfig: path})); w != nil || !strings.Contains(warnings, `("open") whose policy lists no resources`) {
+		t.Errorf("%+v, %q", w, warnings)
+	}
+}
+
+func TestWAGConfigIsOneObjectOnly(t *testing.T) {
+	registration, _ := json.Marshal(testRegistration(t))
+	cases := map[string]string{
+		"trailing data":     `{"registrations":[` + string(registration) + `]} {}`,
+		"a member twice":    `{"registrations":[` + string(registration) + `],"registrations":[` + string(registration) + `]}`,
+		"an unknown member": `{"registrations":[` + string(registration) + `],"issuer":"https://x.example"}`,
+	}
+	for name, contents := range cases {
+		path := writeWAGFile(t, "wag.json", []byte(contents), 0o644)
+		if w, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGConfig: path})); w != nil || !strings.Contains(warnings, "is not one JSON object") {
+			t.Errorf("%s: %+v, %q", name, w, warnings)
+		}
+	}
+}
+
+func TestAFIFOAsWAGConfigDoesNotHoldStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wag.fifo")
+	if err := mkfifo(path); err != nil {
+		t.Skipf("no FIFOs here: %v", err)
+	}
+	done := make(chan string, 1)
+	go func() {
+		_, warnings := wagWarning(wagEnv(t, map[string]string{keyWAGConfig: path}))
+		done <- warnings
+	}()
+	select {
+	case warnings := <-done:
+		if !strings.Contains(warnings, "is not a regular file") {
+			t.Errorf("warnings %q", warnings)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a FIFO held startup")
 	}
 }

@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	wagconfig "github.com/cB-Sigma/oauth-wag/go/config"
@@ -147,10 +149,25 @@ func (l *loader) wagNeeds(cfg Config, problems *problemList) {
 	if cfg.PublicHost == "" {
 		problems.add("%s=on needs PUBLIC_HOST: it is the relay's issuer identifier (https://PUBLIC_HOST)", keyWAGAccess)
 	}
-	replicas := l.int(keyRelayReplicas, 1)
+	replicas := l.relayReplicas(problems)
 	if replicas > 1 && l.text(keyWAGReplayRedis) == "" {
 		problems.add("%s=%d needs %s: each relay's memory would accept a grant the others have already used", keyRelayReplicas, replicas, keyWAGReplayRedis)
 	}
+}
+
+// relayReplicas reads RELAY_REPLICAS: a positive integer, 1 when unset. Anything else is a problem, never 1: a
+// relay that cannot tell how many run beside it cannot tell whether its memory is enough to stop a replay.
+func (l *loader) relayReplicas(problems *problemList) int {
+	value := l.text(keyRelayReplicas)
+	if value == "" {
+		return 1
+	}
+	replicas, err := strconv.Atoi(value)
+	if err != nil || replicas < 1 {
+		problems.add("%s=%q is not a positive integer", keyRelayReplicas, value)
+		return 0
+	}
+	return replicas
 }
 
 // wagReplay reads WAG_REPLAY_REDIS_URL: unset, or a redis:// or rediss:// URL.
@@ -236,6 +253,9 @@ func (l *loader) wagRegistrations(w *WAG, problems *problemList) ([]json.RawMess
 		return nil, nil
 	}
 	file, problem := readWAGFile(path)
+	if problem == "" {
+		problem = resourcesListed(file.Registrations)
+	}
 	if problem != "" {
 		problems.add("%s=%s %s", keyWAGConfig, path, problem)
 		return nil, nil
@@ -247,27 +267,90 @@ func (l *loader) wagRegistrations(w *WAG, problems *problemList) ([]json.RawMess
 	return file.Registrations, registrationNames(file.Registrations)
 }
 
-// readWAGFile reads and decodes WAG_CONFIG: one JSON object with a non-empty "registrations" list and nothing else.
+// readWAGFile reads and decodes WAG_CONFIG: one JSON object with a non-empty "registrations" list and nothing else
+// (no other member, no member twice, nothing after it).
 func readWAGFile(path string) (wagFile, string) {
-	opened, err := os.Open(path)
-	if err != nil {
-		return wagFile{}, "cannot be read"
+	contents, problem := readRegularFile(path, wagConfigLimit)
+	if problem != "" {
+		return wagFile{}, problem
 	}
-	defer opened.Close()
-	contents, err := io.ReadAll(io.LimitReader(opened, wagConfigLimit+1))
-	if err != nil || len(contents) > wagConfigLimit {
-		return wagFile{}, fmt.Sprintf("cannot be read, or is over %d bytes", wagConfigLimit)
+	const shape = "is not one JSON object with only \"registrations\""
+	if !singleMembers(contents) {
+		return wagFile{}, shape
 	}
 	decoder := json.NewDecoder(bytes.NewReader(contents))
 	decoder.DisallowUnknownFields()
 	var file wagFile
-	if err := decoder.Decode(&file); err != nil {
-		return wagFile{}, "is not a JSON object with only \"registrations\""
+	if err := decoder.Decode(&file); err != nil || decoder.More() {
+		return wagFile{}, shape
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return wagFile{}, shape
 	}
 	if len(file.Registrations) == 0 {
 		return wagFile{}, "lists no registrations"
 	}
 	return file, ""
+}
+
+// readRegularFile reads a regular file of at most limit bytes. It opens without blocking, so that a FIFO in its place
+// cannot hold startup, and refuses anything but a regular file by checking the open file (no Lstat first, which would
+// let the path change in between).
+func readRegularFile(path string, limit int64) ([]byte, string) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, "cannot be read"
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, fmt.Sprintf("is not a regular file of at most %d bytes", limit)
+	}
+	contents, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(contents)) > limit {
+		return nil, fmt.Sprintf("is not a regular file of at most %d bytes", limit)
+	}
+	return contents, ""
+}
+
+// singleMembers reports whether contents starts with a JSON object none of whose members is named twice. Go's
+// decoder would quietly take the last of two.
+func singleMembers(contents []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(contents))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || seen[name] {
+			return false
+		}
+		seen[name] = true
+		var skipped json.RawMessage
+		if decoder.Decode(&skipped) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// resourcesListed says which registration's policy lists no resources; empty when every one does. Without such a
+// list oauth-wag would let a grant ask for any resource, and the access token would name it as its audience.
+func resourcesListed(registrations []json.RawMessage) string {
+	for _, raw := range registrations {
+		var registration struct {
+			ID     string `json:"id"`
+			Policy struct {
+				Resources []string `json:"resources"`
+			} `json:"policy"`
+		}
+		if json.Unmarshal(raw, &registration) != nil || len(registration.Policy.Resources) == 0 {
+			return fmt.Sprintf("has a registration (%q) whose policy lists no resources: list the resources its agents may ask for", registration.ID)
+		}
+	}
+	return ""
 }
 
 // VerifierJSON is the verifier part of oauth-wag's configuration for w: the relay's issuer and token endpoint as

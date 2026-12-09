@@ -296,12 +296,13 @@ access token.
 
 ### `WAG refused`
 
-INFO. A grant, or a token request, was refused; the answer carries the same OAuth error.
+INFO. A grant, or a token request, was refused; the answer carries the same OAuth error. Requests refused for too
+many in a minute (429) are not logged.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `error` | string | no | the OAuth error: `invalid_grant`, `invalid_target`, `invalid_scope`, `invalid_request` or `temporarily_unavailable` |
-| `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`; `internal` when it is not one of them |
+| `error` | string | no | the OAuth error: `invalid_grant`, `invalid_target`, `invalid_scope`, `invalid_request`, `unsupported_grant_type`, `temporarily_unavailable` or `server_error` |
+| `reason` | string | no | oauth-wag's refusal code, e.g. `typ_invalid`, `issuer_unknown`, `tenant_unknown`, `expired`, `replay`, `agent_not_allowed`, `resource_not_allowed`; `request_invalid` for a request refused before its grant was looked at (not a form, a query string, a parameter repeated or missing, another grant type, a grant too large); `internal` when it is none of them |
 | `actor` | string | no | who must act to fix it: `platform` (the agent's), `administrator` (this relay's), or empty |
 | `cause` | string | no | detail for the operator; never the grant |
 

@@ -1431,6 +1431,47 @@ the relay sets `AGENT_ACCESS=on` and `AGENT_TARGETS`. Then, as the relay signs n
 `shellsetu login --agent` first; at Entra ID the agent app's tokens need the `acct` optional claim (above). The page
 is unchanged.
 
+### AI agents with WAG
+
+WAG is live in Claude today (public beta in Claude Tag, private beta in Claude Managed Agents) and is described in an
+individual Internet-Draft at the IETF (draft-carleton-workload-authz-grant). An agent's platform signs a short-lived
+Workload Authorization Grant (an ES256 JWT of type `oauth-wag+jwt`) that names the agent; the agent presents it to an
+authorization server, which checks it and answers with an access token of its own.
+
+With `WAG_ACCESS=on` the relay is that authorization server. This first part is in place:
+
+- `POST /api/v1/oauth/token` takes an RFC 7523 JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+  `assertion`, `resource`, optional `scope`) in the body, with no client authentication. The grant is checked by
+  [oauth-wag](https://github.com/cB-Sigma/oauth-wag) against the registrations in `WAG_CONFIG`: signature, `typ`,
+  audience (`https://PUBLIC_HOST` or the token endpoint), lifetime, tenant pin, policy and single use. The answer is an
+  ES256 access token of the relay's (`RELAY_SIGNING_KEY`) for that resource only, valid for `WAG_TOKEN_LIFETIME`, with
+  no refresh token.
+- `/.well-known/oauth-authorization-server` advertises the JWT bearer grant with the WAG grant profile, and
+  `/.well-known/jwks.json` holds the key the access tokens verify with.
+
+Every registration names its issuer and keys, pins the tenant when the issuer is shared, and has a policy that names
+agents (never the issuer alone) and lists the `resources` they may ask for. For example:
+
+```json
+{
+  "registrations": [
+    {
+      "id": "managed-agents",
+      "issuer": "https://identity.anthropic.com/issuers/iss_EXAMPLE",
+      "discovery": "openid",
+      "policy": {
+        "claims": { "workspace": ["wrkspc_EXAMPLE"] },
+        "resources": ["https://ssh.example.com/mcp"]
+      }
+    }
+  ]
+}
+```
+
+What an agent may then do with its access token (its own SSH account and certificates, and a remote MCP server that
+uses the relay as the command-line client does) comes in the next releases; until then an access token opens nothing.
+The settings are in [Environment variables](#environment-variables) under `WAG_*`, and the log lines in [LOGS.md](LOGS.md).
+
 ## Run locally
 
 Go 1.27 (`go.mod` pins the 1.27.4 toolchain; an older `go` downloads it automatically) and Node 24.22.1+.
@@ -2025,7 +2066,7 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `AGENT_CERTIFICATES_PER_MINUTE` | `6` | agent certificate requests per person per minute |
 | `AGENT_REQUIRE_ACCESS_POLICY` | `true` | with an access service, refuse agents unless it states a policy for them (this version's never does). No effect without one |
 | `WAG_ACCESS` | `off` | `on` lets AI agents exchange a Workload Authorization Grant (WAG) from a registered issuer for a short-lived access token of the relay's, at `POST /api/v1/oauth/token`, with metadata at `/.well-known/oauth-authorization-server` and keys at `/.well-known/jwks.json`. Needs sign-in, `PUBLIC_HOST` (the issuer is `https://PUBLIC_HOST`), `WAG_CONFIG` and `RELAY_SIGNING_KEY`; anything missing leaves it off |
-| `WAG_CONFIG` | unset | path to a JSON file `{"registrations": [...]}` in oauth-wag's shape: each trusted issuer with its keys, tenant pin, profile (`claude-tag` is opt-in) and policy. A policy must name agents (subjects, a subject prefix or claims such as `workspace`), never the issuer alone |
+| `WAG_CONFIG` | unset | path to a JSON file `{"registrations": [...]}` in oauth-wag's shape: each trusted issuer with its keys, tenant pin, profile (`claude_tag` is opt-in) and policy. A policy must name agents (subjects, a subject prefix or claims such as `workspace`), never the issuer alone, and must list the `resources` its agents may ask for ([AI agents with WAG](#ai-agents-with-wag)) |
 | `RELAY_SIGNING_KEY` | unset | the relay's ES256 key for its access tokens: `file:/path` to a P-256 private key only its owner may read, or `awskms:`, `gcpkms:` or `azurekv:` as for `LOCAL_CA_KEY` (read in the background; tokens wait for it) |
 | `WAG_TOKEN_LIFETIME` | `5m` | an access token's life, `5m` to `15m`. No refresh token is issued |
 | `WAG_REPLAY_REDIS_URL` | unset: this relay's memory | `redis://` or `rediss://` URL where used grants are remembered, so each is accepted once. Needed when `RELAY_REPLICAS` is above 1 |

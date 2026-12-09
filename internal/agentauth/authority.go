@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -33,12 +34,14 @@ const (
 	// GrantProfileWAG is how the metadata says the JWT bearer grant takes Workload Authorization Grants.
 	GrantProfileWAG = "urn:ietf:params:oauth:grant-profile:wag"
 	// ErrorTemporarilyUnavailable is the OAuth error for a refusal that says nothing about the grant: try again.
-	ErrorTemporarilyUnavailable = "temporarily_unavailable"
+	ErrorTemporarilyUnavailable = wag.CodeTemporarilyUnavailable
 	// accessTokenType is the access token's typ (RFC 9068).
 	accessTokenType = "at+jwt"
 	// JWKSPath and MetadataPath are where the key set and the RFC 8414 metadata are served.
 	JWKSPath     = "/.well-known/jwks.json"
 	MetadataPath = "/.well-known/oauth-authorization-server"
+	// messageRefused is the log line of a refused grant or token request (docs/LOGS.md).
+	messageRefused = "WAG refused"
 	// keyRegistration names the matched issuer registration, in the log and in the access token's wag claim.
 	keyRegistration = "registration"
 	// replayCapacity bounds the grant identifiers remembered in memory.
@@ -101,6 +104,8 @@ func replayCache(cfg *config.WAG) (wag.ReplayCache, error) {
 	if err != nil {
 		return nil, errors.New("WAG_REPLAY_REDIS_URL cannot be used")
 	}
+	// Never retried: a SET NX that reached Redis and is sent again answers "already there", a replay that was not one.
+	options.MaxRetries = -1
 	return replay.NewRedis(redis.NewClient(options), "shellsetu:wag:"), nil
 }
 
@@ -154,6 +159,11 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 	if !a.Ready() {
 		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the authorization server's signing key is not ready", Err: errKeyNotReady}
 	}
+	if resource != "" && !httpsResource(resource) {
+		refusal := &wag.Error{Code: "invalid_target", Reason: wag.ReasonResourceNotAllowed, Description: "the resource must be an absolute https URI without a fragment"}
+		a.logRefusal(refusal)
+		return Token{}, refusal
+	}
 	grant, scopes, err := a.validator.Verify(ctx, assertion, resource, scope)
 	if err != nil {
 		a.logRefusal(err)
@@ -162,7 +172,8 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 	token, err := a.issue(ctx, grant, resource, scopes)
 	if err != nil {
 		a.logger.Error("a WAG was accepted but no access token could be signed", keyRegistration, grant.Registration, "cause", err.Error())
-		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal, Description: "the access token could not be signed", Err: err}
+		return Token{}, &wag.Error{Code: ErrorTemporarilyUnavailable, Reason: wag.ReasonInternal,
+			Description: "the access token could not be signed; the grant has been used, so present a new one", Err: err}
 	}
 	a.logger.Info("WAG accepted", keyRegistration, grant.Registration, "agent", grant.Agent.String(), "workspace", grant.Workspace,
 		"agent_id", grant.AgentID, "platform", grant.Platform, "jti", grant.JTI, "scope", token.Scope, "resource", resource,
@@ -170,18 +181,30 @@ func (a *Authority) Exchange(ctx context.Context, assertion, resource string, sc
 	return token, nil
 }
 
+// RefuseRequest logs a token request refused before its grant was looked at (a malformed request), as a grant's
+// refusal is logged: the OAuth error and why, never the request.
+func (a *Authority) RefuseRequest(code, description string) {
+	a.logger.Info(messageRefused, "error", code, "reason", "request_invalid", "actor", string(wag.ActorPlatform), "cause", description)
+}
+
+// httpsResource reports whether resource is an absolute https URI without a fragment (RFC 8707), naming a host.
+func httpsResource(resource string) bool {
+	parsed, err := url.Parse(resource)
+	return err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil && !strings.Contains(resource, "#")
+}
+
 // logRefusal logs why a grant was refused: its reason code and who must act, never the grant.
 func (a *Authority) logRefusal(err error) {
 	refusal := wag.AsError(err)
 	if refusal == nil {
-		a.logger.Info("WAG refused", "reason", "internal")
+		a.logger.Info(messageRefused, "reason", "internal")
 		return
 	}
 	fields := []any{"error", refusal.Code, "reason", string(refusal.Reason), "actor", string(refusal.Actor)}
 	if refusal.Err != nil {
 		fields = append(fields, "cause", refusal.Err.Error())
 	}
-	a.logger.Info("WAG refused", fields...)
+	a.logger.Info(messageRefused, fields...)
 }
 
 // issue signs the access token: for resource only, as long as the configured lifetime, never longer than the grant
@@ -192,7 +215,7 @@ func (a *Authority) issue(ctx context.Context, grant *wag.Grant, resource string
 	claims := map[string]any{
 		"iss": a.issuer, "sub": grant.Agent.String(), "aud": resource, "client_id": grant.Registration,
 		"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(a.lifetime).Unix(), "jti": randomID(),
-		"wag": map[string]string{keyRegistration: grant.Registration, "tenant": grant.Tenant, "workspace": grant.Workspace,
+		"wag": map[string]string{keyRegistration: grant.Registration, "tenant": grant.Agent.Tenant, "workspace": grant.Workspace,
 			"agent_id": grant.AgentID, "platform": grant.Platform},
 	}
 	if scope != "" {
@@ -242,6 +265,7 @@ func (a *Authority) Metadata() map[string]any {
 		"grant_types_supported":                  []string{GrantTypeJWTBearer},
 		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
 		"token_endpoint_auth_methods_supported":  []string{"none"},
+		"response_types_supported":               []string{},
 	}
 }
 

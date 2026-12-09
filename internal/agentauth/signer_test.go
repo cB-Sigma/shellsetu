@@ -3,12 +3,16 @@ package agentauth
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/base64"
 	"log/slog"
 	"strings"
 	"testing"
+
+	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/cb-sigma/shellsetu/internal/certs/kms"
 )
@@ -70,10 +74,25 @@ func TestAKeyServiceKeyMustBeP256(t *testing.T) {
 	}
 }
 
-func TestTheThumbprintIsStable(t *testing.T) {
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	first, second := thumbprint(&key.PublicKey), thumbprint(&key.PublicKey)
-	if first != second || len(first) != 43 || jwk(&key.PublicKey, first)["kid"] != first {
-		t.Errorf("%q %q", first, second)
+func TestTheThumbprintIsRFC7638s(t *testing.T) {
+	// The oracle: go-jose's RFC 7638 thumbprint, checked first against the RFC's own example (section 3.1, an RSA
+	// key) so that it is known to compute what the RFC says.
+	var example jose.JSONWebKey
+	if err := example.UnmarshalJSON([]byte(rfc7638Example)); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := example.Thumbprint(crypto.SHA256); err != nil || base64.RawURLEncoding.EncodeToString(sum) != "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs" {
+		t.Fatalf("the oracle does not reproduce RFC 7638's example: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		oracle := jose.JSONWebKey{Key: &key.PublicKey}
+		sum, err := oracle.Thumbprint(crypto.SHA256)
+		if want := base64.RawURLEncoding.EncodeToString(sum); err != nil || thumbprint(&key.PublicKey) != want || jwk(&key.PublicKey, want)["kid"] != want {
+			t.Fatalf("thumbprint %q, want %q (%v)", thumbprint(&key.PublicKey), want, err)
+		}
 	}
 }
+
+// rfc7638Example is the RSA key of RFC 7638, section 3.1, whose SHA-256 thumbprint the RFC gives.
+const rfc7638Example = `{"kty":"RSA","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB","alg":"RS256","kid":"2011-04-29"}`
