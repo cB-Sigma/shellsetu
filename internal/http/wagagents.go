@@ -7,7 +7,6 @@ import (
 	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/certs"
 	"github.com/cb-sigma/shellsetu/internal/oidc"
-	"github.com/cb-sigma/shellsetu/pkg/respond"
 )
 
 // An agent with a Workload Authorization Grant exchanges it for one of the relay's own access tokens (wag.go,
@@ -23,11 +22,9 @@ const codeAgentNotAllowed = "agent_not_allowed"
 // signedInAgent verifies one of the relay's access tokens and answers the agent it names, as signedIn answers a
 // person. When it cannot it has answered 401, as for any token that is not good.
 func (r *Relay) signedInAgent(w http.ResponseWriter, req *http.Request, token string) (accessapi.Person, oidc.Claims, bool) {
-	agent, err := r.wag.VerifyAccessToken(token)
+	agent, err := r.wag.VerifyAgent(req.Context(), token)
 	if err != nil {
-		r.logger.Debug("sign-in refused", "err", err)
-		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-		respond.Refusal(w, http.StatusUnauthorized, codeSignInRequired, "this access token is not valid; exchange a new grant for one")
+		r.refuseToken(w, err, "this access token is not valid; exchange a new grant for one")
 		return accessapi.Person{}, oidc.Claims{}, false
 	}
 	name := agentauth.SubjectPrefix + agent.Name
@@ -95,7 +92,7 @@ func (r *Relay) relayAgentNeedsNoDirectory(w http.ResponseWriter, who accessapi.
 // relayAgentSigning is what a relay agent's certificate request asks the agents' issuer: its mapping now and what its
 // access token said about its grant. ok is false when the token or the mapping no longer holds.
 func (r *Relay) relayAgentSigning(req *http.Request) (*certs.Agent, bool) {
-	agent, err := r.wag.VerifyAccessToken(bearerOf(req))
+	agent, err := r.wag.VerifyAgent(req.Context(), bearerOf(req))
 	if err != nil {
 		return nil, false
 	}

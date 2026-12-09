@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/cb-sigma/shellsetu/internal/certs"
+	"github.com/cb-sigma/shellsetu/internal/certs/policy"
 )
 
 // GatewaySSHName is the issuer's name, in the log, when the gateway signs (WAG_GATEWAY_SSH_SIGN=on).
@@ -35,14 +36,24 @@ type GatewaySSHIssuer struct {
 	authority *Authority
 	client    *http.Client
 	url       string
+	options   GatewaySSHOptions
+}
+
+// GatewaySSHOptions bound what a certificate from the gateway may be.
+type GatewaySSHOptions struct {
+	// Extensions are the only extensions it may carry (WAG_GATEWAY_SSH_EXTENSIONS); empty is permit-pty alone, as the
+	// relay's own CA grants.
+	Extensions []string
+	// CAKey, when set, is the only CA it may be signed by (WAG_GATEWAY_SSH_CA_KEY).
+	CAKey ssh.PublicKey
 }
 
 // NewGatewaySSHIssuer is the gateway's signing for authority (in gateway mode); client calls it (nil: the default).
-func NewGatewaySSHIssuer(authority *Authority, client *http.Client) *GatewaySSHIssuer {
-	if client == nil {
-		client = http.DefaultClient
+func NewGatewaySSHIssuer(authority *Authority, client *http.Client, options GatewaySSHOptions) *GatewaySSHIssuer {
+	if len(options.Extensions) == 0 {
+		options.Extensions = []string{policy.ExtensionPTY}
 	}
-	return &GatewaySSHIssuer{authority: authority, client: client, url: strings.TrimSuffix(authority.GatewayIssuer(), "/") + gatewaySSHPath}
+	return &GatewaySSHIssuer{authority: authority, client: noRedirects(client), options: options, url: strings.TrimSuffix(authority.GatewayIssuer(), "/") + gatewaySSHPath}
 }
 
 // Name is the issuer's name.
@@ -65,8 +76,9 @@ func (g *GatewaySSHIssuer) Check(ctx context.Context) error {
 		return fmt.Errorf("%w: %w", certs.ErrUnavailable, err)
 	}
 	response.Body.Close()
-	if response.StatusCode >= http.StatusInternalServerError {
-		return fmt.Errorf("%w: the gateway answered %d", certs.ErrUnavailable, response.StatusCode)
+	// The signing route takes POST only: 405 says it is there; 404, that the gateway signs nothing.
+	if response.StatusCode != http.StatusMethodNotAllowed {
+		return fmt.Errorf("%w: the gateway's %s answered %d, not 405: is an SSH backend configured?", certs.ErrUnavailable, gatewaySSHPath, response.StatusCode)
 	}
 	return nil
 }
@@ -76,7 +88,7 @@ var errGatewayWho = &certs.Refused{Reason: "only an agent or a person via a clie
 
 // Sign has the gateway sign request's key, for the principals the mapping allows.
 func (g *GatewaySSHIssuer) Sign(ctx context.Context, request certs.Request) (*ssh.Certificate, error) {
-	allowed, expires, err := g.allowed(request)
+	allowed, expires, err := g.allowed(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -96,26 +108,25 @@ func (g *GatewaySSHIssuer) Sign(ctx context.Context, request certs.Request) (*ss
 	if err != nil {
 		return nil, err
 	}
-	return checkGatewayCertificate(certificate, request.PublicKey, allowed, expires)
+	return g.options.check(certificate, request.PublicKey, allowed, expires)
 }
 
 // allowed checks the request's token as the relay does every request's, and answers the principals the mapping
 // allows and the token's expiry.
-func (g *GatewaySSHIssuer) allowed(request certs.Request) ([]string, time.Time, error) {
+func (g *GatewaySSHIssuer) allowed(ctx context.Context, request certs.Request) ([]string, time.Time, error) {
 	switch {
 	case request.Agent != nil:
-		agent, err := g.authority.VerifyAccessToken(request.IDToken)
+		agent, err := g.authority.VerifyAgent(ctx, request.IDToken)
 		if err != nil || agent.Name != request.Agent.Name || agent.Principal == "" {
 			return nil, time.Time{}, errGatewayWho
 		}
 		return []string{agent.Principal}, agent.Expires, nil
 	case request.Client != "":
-		person, err := g.authority.VerifyPersonToken(request.IDToken)
-		principals := g.authority.GatewayPrincipals(person.User)
-		if err != nil || person.User != request.User || person.ClientID != request.Client || len(principals) == 0 {
+		person, err := g.authority.VerifyPerson(ctx, request.IDToken)
+		if err != nil || person.User != request.User || person.ClientID != request.Client || len(person.Principals) == 0 {
 			return nil, time.Time{}, errGatewayWho
 		}
-		return principals, person.Expires, nil
+		return person.Principals, person.Expires, nil
 	}
 	return nil, time.Time{}, errGatewayWho
 }
@@ -133,25 +144,58 @@ func gatewayAnswer(response *http.Response) (string, error) {
 		return answer.Certificate, nil
 	case response.StatusCode == http.StatusOK:
 		return "", certs.ErrBadAnswer
-	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
+	case response.StatusCode >= http.StatusBadRequest && response.StatusCode < http.StatusInternalServerError:
+		// The token, the policy or the key (a key type the CA does not sign): the gateway's word, not an outage.
 		return "", &certs.Refused{Reason: "the gateway refused: " + answer.Description}
 	}
 	return "", fmt.Errorf("%w: the gateway answered %d", certs.ErrUnavailable, response.StatusCode)
 }
 
-// checkGatewayCertificate takes only a user certificate for key, with principals among allowed, that does not
-// outlive the token (with a minute's slack).
-func checkGatewayCertificate(text string, key ssh.PublicKey, allowed []string, expires time.Time) (*ssh.Certificate, error) {
+// check takes only a user certificate for key, signed (by the pinned CA, when one is), with principals among allowed,
+// extensions among the options', no critical option but source-address (which only narrows where it is used), and a
+// validity that is not forever and does not outlive the token (with a minute's slack).
+func (o GatewaySSHOptions) check(text string, key ssh.PublicKey, allowed []string, expires time.Time) (*ssh.Certificate, error) {
 	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(text))
 	certificate, ok := parsed.(*ssh.Certificate)
-	if err != nil || !ok || certificate.CertType != ssh.UserCert || !bytes.Equal(certificate.Key.Marshal(), key.Marshal()) {
+	if err != nil || !ok || certificate.CertType != ssh.UserCert || !bytes.Equal(certificate.Key.Marshal(), key.Marshal()) ||
+		len(certificate.ValidPrincipals) == 0 || !signedByItself(certificate) {
 		return nil, certs.ErrBadAnswer
 	}
-	if len(certificate.ValidPrincipals) == 0 || slices.ContainsFunc(certificate.ValidPrincipals, func(p string) bool { return !slices.Contains(allowed, p) }) {
+	switch {
+	case o.CAKey != nil && !bytes.Equal(certificate.SignatureKey.Marshal(), o.CAKey.Marshal()):
+		return nil, &certs.Refused{Reason: "the gateway's certificate is signed by a CA other than WAG_GATEWAY_SSH_CA_KEY"}
+	case slices.ContainsFunc(certificate.ValidPrincipals, func(p string) bool { return !slices.Contains(allowed, p) }):
 		return nil, &certs.Refused{Reason: "the gateway signed principals the relay's mapping does not allow"}
-	}
-	if certificate.ValidBefore == ssh.CertTimeInfinity || certificate.ValidBefore > uint64(expires.Add(gatewayCertificateSlack).Unix()) {
+	case certificate.ValidBefore == ssh.CertTimeInfinity || certificate.ValidBefore > uint64(expires.Add(gatewayCertificateSlack).Unix()):
 		return nil, &certs.Refused{Reason: "the gateway signed a certificate that outlives the access token"}
+	case !onlyKeys(certificate.Extensions, o.Extensions) || !onlyKeys(certificate.CriticalOptions, []string{sourceAddress}):
+		return nil, &certs.Refused{Reason: "the gateway's certificate carries an extension or critical option the relay does not grant"}
 	}
 	return certificate, nil
+}
+
+// sourceAddress is the one critical option a certificate from the gateway may carry.
+const sourceAddress = "source-address"
+
+// onlyKeys: every key of options is among allowed.
+func onlyKeys(options map[string]string, allowed []string) bool {
+	for name := range options {
+		if !slices.Contains(allowed, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// signedByItself: the certificate's signature holds under the key it names as its signer (whatever that is: the
+// pinned CA, when one is, is checked apart). The signed bytes are the certificate without its signature, as OpenSSH
+// and x/crypto/ssh sign them: its encoding with an empty signature, less that empty signature's length.
+func signedByItself(certificate *ssh.Certificate) bool {
+	if certificate.SignatureKey == nil || certificate.Signature == nil {
+		return false
+	}
+	unsigned := *certificate
+	unsigned.Signature = nil
+	data := unsigned.Marshal()
+	return len(data) > 4 && certificate.SignatureKey.Verify(data[:len(data)-4], certificate.Signature) == nil
 }

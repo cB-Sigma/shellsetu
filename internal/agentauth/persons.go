@@ -440,6 +440,9 @@ type PersonViaClient struct {
 	ClientID     string
 	Registration string
 	Expires      time.Time
+	// Principals, in gateway mode, are those WAG_GATEWAY_CONFIG gives the gateway user the token names (for the
+	// gateway's signing): never another gateway user's linked to the same person.
+	Principals []string
 }
 
 // ActsForPerson reports, without checking the signature, whether token reads as one of the relay's own
@@ -463,8 +466,14 @@ func (a *Authority) ActsForPerson(token string) bool {
 // VerifyPersonToken checks a person-via-client access token: as VerifyAccessToken does an agent's, for a resource that
 // fronts the relay and that IDJAG_CONFIG's verifier lists, and with a client and a link the configuration still has.
 func (a *Authority) VerifyPersonToken(token string) (PersonViaClient, error) {
+	return a.VerifyPerson(context.Background(), token)
+}
+
+// VerifyPerson is VerifyPersonToken, waiting on ctx for the gateway's keys in gateway mode (ErrKeysUnavailable when
+// they cannot be read).
+func (a *Authority) VerifyPerson(ctx context.Context, token string) (PersonViaClient, error) {
 	if a.gateway != nil {
-		return a.gatewayPerson(token)
+		return a.gatewayPerson(ctx, token)
 	}
 	p := a.persons
 	if p == nil {

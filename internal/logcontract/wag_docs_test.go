@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -171,12 +172,13 @@ func serviceSettings(t *testing.T, command string) mcphttp.Settings {
 	words := strings.Fields(strings.ReplaceAll(command, "\\\n", " "))
 	var s mcphttp.Settings
 	fields := map[string]*string{"--http": &s.Listen, "--relay": &s.Relay, "--resource": &s.Resource, "--tls-cert": &s.TLSCert,
-		"--tls-key": &s.TLSKey, "--known-hosts": &s.KnownHostsFile}
+		"--tls-key": &s.TLSKey, "--known-hosts": &s.KnownHostsFile, "--authorization-server": &s.AuthorizationServer}
 	for i := 0; i+1 < len(words); i++ {
 		if field, ok := fields[words[i]]; ok {
 			*field = words[i+1]
 		}
 	}
+	s.Gateway = slices.Contains(words, "--gateway")
 	return s
 }
 

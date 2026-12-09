@@ -100,21 +100,15 @@ func (k *keySet) decide(kid string) (publicKey, chan struct{}, error) {
 	case k.inflight != nil:
 		return publicKey{}, k.inflight, nil
 	case !k.failed.IsZero() && now.Sub(k.failed) < failureBackoff:
-		return held, nil, unavailableUnless(ok)
+		// A held key that is fresh was answered above; one past keyMaxAge is never used while the keys cannot be read
+		// (fail closed), so that a key the issuer dropped stops working.
+		return publicKey{}, nil, errKeysUnavailable
 	case fresh && now.Sub(k.fetched) < keyRefreshEvery:
 		return publicKey{}, nil, errToken
 	}
 	k.inflight = make(chan struct{})
 	go k.refresh(k.inflight)
 	return publicKey{}, k.inflight, nil
-}
-
-// unavailableUnless is errKeysUnavailable, unless a key is held, which keeps working.
-func unavailableUnless(held bool) error {
-	if held {
-		return nil
-	}
-	return errKeysUnavailable
 }
 
 // refresh fetches the key set on a context of its own and wakes those waiting on done.
@@ -182,7 +176,7 @@ func (k *keySet) get(ctx context.Context, address string, out any) error {
 	if err != nil {
 		return err
 	}
-	response, err := k.client.Do(req)
+	response, err := noRedirects(k.client).Do(req)
 	if err != nil {
 		return fmt.Errorf("%s cannot be read: %w", route, err)
 	}
@@ -317,3 +311,21 @@ func decode(part string, into any) error {
 
 // errNoAgent: a request reached a tool without a verified token (it cannot, behind RequireBearerToken).
 var errNoAgent = errors.New("this request carries no verified access token")
+
+// errRedirected: the issuer answered a key or metadata fetch with a redirect, which is never followed (to another
+// scheme or host).
+var errRedirected = errors.New("the answer was a redirect, which is not followed")
+
+// noRedirects is client (nil: the default transport) that follows no redirect and gives up after fetchWait.
+func noRedirects(client *http.Client) *http.Client {
+	refusing := &http.Client{Timeout: fetchWait}
+	if client != nil {
+		copied := *client
+		refusing = &copied
+		if refusing.Timeout == 0 || refusing.Timeout > fetchWait {
+			refusing.Timeout = fetchWait
+		}
+	}
+	refusing.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirected }
+	return refusing
+}

@@ -21,7 +21,8 @@ import (
 // mapped to deploy (web-*), its user ada-gw linked to ada, and both certificate paths on the relay's own CA.
 type gatewayRelay struct {
 	*agentWorld
-	gateway *devauth.Gateway
+	gateway       *devauth.Gateway
+	gatewayServer *httptest.Server
 }
 
 func newGatewayRelay(t *testing.T) *gatewayRelay {
@@ -63,7 +64,8 @@ func newGatewayRelay(t *testing.T) *gatewayRelay {
 	}
 	server := httptest.NewServer(NewRouter(Deps{Logger: newLogger(logs), Relay: NewRelay(newLogger(logs), targets, 8, nil), Access: access, WAG: authority}))
 	t.Cleanup(server.Close)
-	return &gatewayRelay{agentWorld: &agentWorld{relay: testRelayIssuer, authority: authority, access: access, server: server, logs: logs}, gateway: gateway}
+	return &gatewayRelay{agentWorld: &agentWorld{relay: testRelayIssuer, authority: authority, access: access, server: server, logs: logs}, gateway: gateway,
+		gatewayServer: gatewayServer}
 }
 
 func (g *gatewayRelay) agentToken(t *testing.T, changes map[string]any) string {
@@ -163,5 +165,51 @@ func TestGatewayModeHasNoTokenEndpointAndRefusesOtherTokens(t *testing.T) {
 	// A person's own token, even one with act, still signs in as the person.
 	if status, _ := g.call(t, http.MethodGet, "/api/v1/targets", exchangedToken("https://login.example.test"), nil); status != http.StatusOK {
 		t.Errorf("a person's own token: %d", status)
+	}
+}
+
+func TestWithoutAnIssuerEveryoneHearsSoFirst(t *testing.T) {
+	g := newGatewayRelay(t)
+	g.access.Certificates = nil
+	person := newClientWorld(t, true)
+	person.access.Certificates = nil
+	person.access.Verifier = personNamed{user: "alice"}
+	for name, call := range map[string]func() (int, map[string]any){
+		"agent": func() (int, map[string]any) {
+			return g.call(t, http.MethodPost, certificatesPath, g.agentToken(t, nil), agentKeyBody(t))
+		},
+		"via client": func() (int, map[string]any) {
+			return g.call(t, http.MethodPost, certificatesPath, g.personToken(t, nil), "not a body")
+		},
+		"person": func() (int, map[string]any) {
+			return person.call(t, http.MethodPost, certificatesPath, "a-person's-token", agentKeyBody(t))
+		},
+	} {
+		if status, body := call(); status != http.StatusNotFound || body["code"] != codeCertificatesOff {
+			t.Errorf("%s: %d %v", name, status, body)
+		}
+	}
+	// With the gateway signing, the agents' path exists although the people's does not.
+	g.access.GatewaySigns = true
+	if status, body := g.call(t, http.MethodPost, certificatesPath, g.agentToken(t, nil), agentKeyBody(t)); status == http.StatusNotFound {
+		t.Errorf("with the gateway signing: %d %v", status, body)
+	}
+}
+
+func TestTokensThatCannotBeCheckedNowAre503(t *testing.T) {
+	g := newGatewayRelay(t)
+	agent, person := g.agentToken(t, nil), g.personToken(t, nil)
+	g.gatewayServer.Close()
+	for name, token := range map[string]string{"agent": agent, "person": person} {
+		req, _ := http.NewRequest(http.MethodGet, g.server.URL+"/api/v1/targets", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+token)
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "1" {
+			t.Errorf("%s: %d %q", name, response.StatusCode, response.Header.Get("Retry-After"))
+		}
 	}
 }

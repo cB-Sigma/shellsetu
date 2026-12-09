@@ -139,6 +139,9 @@ type Access struct {
 	// ClientCertificates, when set, signs the certificates of people acting through a client (ID-JAG): the person
 	// policy on a path of its own, never AgentCertificates. Without it such a person gets no certificate.
 	ClientCertificates *certs.Service
+	// GatewaySigns: the wag-gateway signs agents' and people via clients' certificates (WAG_GATEWAY_SSH_SIGN), so
+	// those paths exist although Certificates, the people's own, may not.
+	GatewaySigns bool
 
 	tickets ticketBox
 	// signings bounds how often one person has a certificate signed; issued remembers what was signed for whom.

@@ -123,7 +123,8 @@ async function wag(env, check) {
 		await check("idjag: the service names the person and the client", async () => {
 			if (!/"msg":"mcp tool call","user":"ada","via_client":"e2e-key-app"/.test(service.output.text)) throw new Error("no tool call by ada via e2e-key-app");
 		});
-		await gatewayMode(env, check, agentbox, tlsDir);
+		await gatewayMode(env, check, agentbox, tlsDir, false);
+		await gatewayMode(env, check, agentbox, tlsDir, true);
 	} finally {
 		await service?.stop();
 		await relay.stop();
@@ -136,10 +137,11 @@ async function wag(env, check) {
  * tokens, and an MCP service with --gateway pointed at the gateway; the gateway's agent uses the tools on agentbox,
  * and a person via a client runs a command on the development server.
  */
-async function gatewayMode(env, check, agentbox, tlsDir) {
+async function gatewayMode(env, check, agentbox, tlsDir, sshSign) {
+	const mode = sshSign ? "gateway (the gateway signs)" : "gateway (the relay signs, with a login key)";
 	const mcpPort = await freePort();
 	const resource = `https://127.0.0.1:${mcpPort}/mcp`;
-	const relay = startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`, "-wag-gateway", resource, "-wag-ca", env.dev.file("ca_key"), "-verbose"], /^/);
+	const relay = startLogging(path.join(bin, "e2e-server"), ["-dist", path.join(repo, "web/dist"), "-targets", `agentbox=127.0.0.1:${agentbox.port},dev=127.0.0.1:${env.dev.port}`, "-wag-gateway", resource, "-wag-ca", env.dev.file("ca_key"), ...(sshSign ? ["-wag-gateway-ssh"] : []), "-verbose"], /^/);
 	relay.ready.catch(() => {});
 	let service;
 	try {
@@ -149,14 +151,20 @@ async function gatewayMode(env, check, agentbox, tlsDir) {
 		service = startLogging(path.join(bin, "shellsetu"), ["mcp", "serve", "--http", `127.0.0.1:${mcpPort}`, "--relay", relayBase, "--resource", resource, "--gateway", "--authorization-server", issuer, "--tls-cert", path.join(tlsDir, "cert.pem"), "--tls-key", path.join(tlsDir, "key.pem"), "--accept-new-host-keys"], /remote MCP service serving/, { SSL_CERT_FILE: gatewayCert });
 		await service.ready;
 		for (const result of await runAgent(["-mcp", resource, "-relay", relayBase, "-gateway", mint, "-person", "dev", "-ca", path.join(tlsDir, "cert.pem")])) {
-			await check(result.name, async () => {
+			await check(result.name.replace(/^gateway:/, `${mode}:`), async () => {
 				if (!result.ok) throw new Error(result.detail);
 				return result.detail;
 			});
 		}
-		await check("gateway: the relay maps the gateway's agent and person to its own", async () => {
-			if (!/msg="certificate issued" user=wag:deploy .*principal=agent-deploy/.test(relay.output.text)) throw new Error("no certificate for the agent deploy");
-			if (!/msg="certificate issued" user=ada .*via_client=e2e-gateway-app/.test(relay.output.text)) throw new Error("no certificate for ada via the client");
+		await check(`${mode}: the relay maps the gateway's agent and person to its own`, async () => {
+			const issuer = sshSign ? "issuer=wag-gateway" : "issuer=local";
+			if (!new RegExp(`msg="certificate issued" user=wag:deploy .*${issuer}.*principal=agent-deploy`).test(relay.output.text)) throw new Error("no certificate for the agent deploy");
+			if (!new RegExp(`msg="certificate issued" user=ada .*${issuer}.*via_client=e2e-gateway-app`).test(relay.output.text)) throw new Error("no certificate for ada via the client");
+		});
+		await check(`${mode}: the relay publishes a key set only for its login key`, async () => {
+			const response = await fetch(`${relayBase}/.well-known/jwks.json`);
+			const keys = response.ok ? (await response.json()).keys : [];
+			if (sshSign ? response.status !== 404 : keys.length !== 1) throw new Error(`${response.status}, ${keys.length} keys`);
 		});
 	} finally {
 		await service?.stop();

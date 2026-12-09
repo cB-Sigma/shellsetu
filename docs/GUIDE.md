@@ -2331,12 +2331,70 @@ WAG_GATEWAY_CONFIG=/etc/shellsetu/gateway.json
 Gateway mode needs sign-in, `PUBLIC_HOST` and agent access, as WAG does. `WAG_GATEWAY_ISSUER` and
 `WAG_GATEWAY_JWKS_URL` are https only. The relay reads the key set when the first token arrives, again for a key ID it
 does not hold (at most every 30 s, 5 s after a failure), and when its keys are 10 minutes old, one fetch at a time;
-keys it holds keep working while the gateway cannot be reached. `WAG_GATEWAY_AUDIENCE` lists the resources whose tokens
+keys it holds keep working while the gateway cannot be reached, but never past those 10 minutes: then, until the key
+set is read again, every gateway token is answered 503 `temporarily_unavailable` with `Retry-After: 1` (so that a
+key the gateway dropped stops working, and the client keeps its token instead of fetching new ones). Fetches follow
+no redirect and give up after 10 s. `WAG_GATEWAY_ISSUER` may be neither the relay's own issuer identifier nor
+`OIDC_ISSUER`: the issuer is what tells a gateway token from any other. `WAG_GATEWAY_AUDIENCE` lists the resources whose tokens
 the relay takes, comma-separated: the services that front it, such as the MCP service. `WAG_CONFIG`, `IDJAG_CONFIG` or
 `RELAY_SIGNING_KEY` set beside it leave gateway mode off, with a warning ending `WAG through the gateway is off until
 it is fixed`; the token endpoint's own settings (`WAG_TOKEN_LIFETIME`, `WAG_TOKEN_REQUESTS_PER_MINUTE`,
 `WAG_REPLAY_REDIS_URL`, `WAG_RELAY_RESOURCES`) are warned about and do nothing. The relay has no token endpoint and no
 authorization server metadata in this mode.
+
+#### The gateway's side
+
+The gateway issues the relay's tokens from its jwt backend, with `prefixed` subjects, under policies whose resources
+include the MCP service's (and, for the gateway's signing, name an SSH backend with that resource as `ssh_resource`).
+A sketch in wag-gateway's configuration (see its documentation for the rest):
+
+```yaml
+issuer: https://gateway.example.com
+backends:
+  - name: default
+    type: jwt
+    config: {subject: prefixed}         # the default; "original" subjects are refused by the relay
+  - name: vault-ssh                     # only for WAG_GATEWAY_SSH_SIGN=on
+    type: vault
+    config: {address: https://vault.example.com:8200, mode: ssh, auth: {method: jwt, role: wag-gateway}, ssh: {mount: ssh, role: agents, max_ttl: 10m}}
+issuers:
+  - name: managed-agents                # the relay's agents' "registration"
+    issuer: https://api.anthropic.com/v1/workload/issuers/iss_123
+    keys: {discovery: true}
+identity_providers:
+  - name: corp
+    issuer: https://login.example.com
+    keys: {discovery: true}
+    clients: [ops-bot]
+clients:
+  - client_id: ops-bot
+    auth_method: client_secret_basic
+    secret_file: /run/secrets/ops-bot
+users:
+  - name: ada                           # the relay's "people" entry's "user"
+    links: [{identity_provider: corp, subject: 00u1ada}]
+    ssh_principals: [ops]               # with the gateway signing: the bound of what it signs for ada
+policies:
+  - name: agents-shell
+    issuer: managed-agents
+    match: {agent_id: [agent_01abc]}
+    resources: [https://mcp.example.com/mcp]
+    backend: default
+    token_ttl: 5m
+    params: {ssh_backend: vault-ssh, ssh_resource: https://mcp.example.com/mcp, ssh_principals: agent-deploy}
+  - name: people-shell
+    identity_provider: corp
+    match: {users: [ada], clients: [ops-bot]}
+    resources: [https://mcp.example.com/mcp]
+    backend: default
+    token_ttl: 5m
+    params: {ssh_backend: vault-ssh, ssh_resource: https://mcp.example.com/mcp}
+```
+
+The `params` naming `vault-ssh` are for `WAG_GATEWAY_SSH_SIGN=on` only; leave them out when the relay signs. With
+them, an agent's `principal` in `WAG_GATEWAY_CONFIG` must be among the policy's `params.ssh_principals`, and a person's
+`principals` among that user's `ssh_principals`: the relay asks the gateway for exactly those, and the gateway answers
+403 for any it does not allow.
 
 #### The gateway's agents and people
 
@@ -2355,7 +2413,8 @@ authorization server metadata in this mode.
 
 - **`agents`** are entries as in `WAG_CONFIG` (name, registration, `agent_id` and/or `subject`, optional `workspace`
   and `tenant`, principal, targets), matched against the token's `wag` object: `registration` is the gateway's
-  registration name, `subject` the agent's own `sub` there. Exactly one entry must match; the agent is then
+  registration name, `subject` the agent's own `sub` there. An entry without `tenant` matches any tenant of its
+  registration; pin one where the registration serves several. Exactly one entry must match; the agent is then
   `wag:<name>` everywhere at the relay, held to its mapping and the agent policy, and nobody else is: a name that
   reads as `wag:…` is never a person's.
 - **`people`** link a gateway user (the token's `sub`, which the gateway's own links made from the person's identity
@@ -2397,16 +2456,25 @@ Two ways, chosen per relay:
   recipes. The relay's own CA needs nothing more. With Vault, OpenBao or step-ca the relay logs in with its one-minute
   login tokens, which need a key: `WAG_GATEWAY_LOGIN_KEY` (as `RELAY_SIGNING_KEY` is read: `file:`, `awskms:`,
   `gcpkms:`, `azurekv:`). It signs those tokens only, never an access token (the relay takes none of its own in this
-  mode), and is published at `/.well-known/jwks.json` as before. Without it those paths are off, with a warning. It must
+  mode), and is published at `/.well-known/jwks.json` as before; without one, the relay serves no key set or discovery
+  document at all. Without it those paths are off, with a warning. Each path needs its own settings only when it is
+  used: an agents-only `WAG_GATEWAY_CONFIG` needs no `IDJAG_*`, a people-only one no `WAG_ISSUER_AUDIENCE` or
+  `WAG_VAULT_*`. It must
   be a key of its own: at every fetch of the gateway's key set the relay checks that the gateway does not publish it
   (the same public key, or its key ID), and if it ever does, stops signing login tokens and logs an error (`the
   gateway publishes the relay's login key: login tokens are no longer signed`) until it restarts.
 - **The gateway signs** (`WAG_GATEWAY_SSH_SIGN=on`): the relay forwards the access token, with the key and the
   principals its mapping allows (the agent's principal; the person's `principals` in `WAG_GATEWAY_CONFIG`, required
   then), to the gateway's `POST <issuer>/ssh/sign`, and takes back only a user certificate for that key, with none but
-  those principals, that does not outlive the token. The gateway's policy for the resource must name an SSH backend,
-  with the resource in `WAG_GATEWAY_AUDIENCE` as its `params.ssh_resource` (a resource dedicated to SSH, which the MCP
-  service's is). No login key then.
+  those principals, that does not outlive the token (and is not valid forever), signed by the CA it names (or by
+  `WAG_GATEWAY_SSH_CA_KEY`, an authorized_keys line, when set: recommended), with no extension but
+  `WAG_GATEWAY_SSH_EXTENSIONS` (default `permit-pty`, as the relay's own CA grants; port, agent or X11 forwarding only
+  when listed there) and no critical option but `source-address`, which only narrows. The gateway's policy for the
+  resource must name an SSH backend, with the resource in `WAG_GATEWAY_AUDIENCE` as its `params.ssh_resource` (a
+  resource dedicated to SSH, which the MCP service's is). No login key then. The relay's narrowing is no hard bound:
+  anything that holds a token for that resource (the MCP service, or the agent itself) can call `/ssh/sign` directly;
+  the gateway's own `ssh_principals` (the policy's for agents, the user's for people) are the real bound. A 4xx of
+  the gateway's (a key type its CA does not sign, an RSA key under 2048 bits) is a refusal, not an outage.
 
 #### The remote MCP service with the gateway
 
@@ -2434,14 +2502,14 @@ with.
 | `WAG through the gateway is on: the relay takes the gateway's access tokens and issues none` | nothing: check the issuer, audiences and counts it names |
 | `WAG through the gateway is off: it cannot be built` | read its `cause`: usually the login key |
 | `gateway token refused` | its `reason`, below |
-| `the gateway's keys cannot be read` | check `WAG_GATEWAY_JWKS_URL`, the relay's outbound network and the gateway's TLS certificate |
+| `the gateway's keys cannot be read` | check `WAG_GATEWAY_JWKS_URL` (it must answer without a redirect), the relay's outbound network and the gateway's TLS certificate; tokens are answered 503 once the keys held are 10 minutes old |
 | `the gateway publishes the relay's login key: login tokens are no longer signed` | give the relay a `WAG_GATEWAY_LOGIN_KEY` of its own, then restart it |
 
 | `reason` | Cause and what to do |
 | --- | --- |
 | `malformed` | not a compact JWS signed ES256 or EdDSA, `typ` not `at+jwt`, a `crit` header, or no `kid` |
 | `key_unknown` | the gateway's key set has no key with this `kid` |
-| `keys_unavailable` | the key set cannot be fetched now |
+| `keys_unavailable` | the key set cannot be fetched now, and the keys held (if any) are older than 10 minutes: 503 `temporarily_unavailable` with `Retry-After: 1` |
 | `signature_invalid` | the signature does not verify, or the key is for another algorithm |
 | `claims_invalid` | a claim the relay does not know, of another type, or `iss`, `sub`, `jti`, `client_id` or `iat` missing: a gateway newer than the relay may add claims |
 | `audience_not_taken` | `aud` is not in `WAG_GATEWAY_AUDIENCE`: ask the gateway for the MCP service's resource |
@@ -2450,7 +2518,8 @@ with.
 | `agent_not_mapped` | no entry of `agents`, or several, matches the token's `wag` object |
 | `person_not_linked` | no entry of `people` links the gateway user (or its `identity_provider` differs) |
 
-The relay answers every refusal of a gateway token with 401 `sign_in_required`; the agent API's other refusals are
+The relay answers every refusal of a gateway token with 401 `sign_in_required`, except `keys_unavailable`, which is
+503 `temporarily_unavailable` with `Retry-After: 1`; the agent API's other refusals are
 those of the WAG and ID-JAG tables. In the MCP service, a token that is not the gateway's (or not of these shapes) is
 401 `invalid_token`.
 
@@ -3070,6 +3139,8 @@ and `ACCESS_API_*` variables belong together; see "Sign-in, certificates and the
 | `WAG_GATEWAY_CONFIG` | unset | gateway mode: JSON file `{"agents": [...], "people": [...]}`: the gateway's agents mapped as in `WAG_CONFIG`, and gateway users linked to the relay's people (`user`, `relay_user`, optional `identity_provider` and `principals`) |
 | `WAG_GATEWAY_LOGIN_KEY` | unset | gateway mode with `CERT_ISSUER` `vault`, `openbao` or `step-ca`: the key (as `RELAY_SIGNING_KEY` is given) that signs only the relay's one-minute login tokens for its certificate paths, never an access token; one the gateway never publishes. Unset: those paths are off |
 | `WAG_GATEWAY_SSH_SIGN` | `off` | gateway mode: `on` has the gateway sign certificates (`POST <issuer>/ssh/sign`) for the principals the relay's mapping allows |
+| `WAG_GATEWAY_SSH_EXTENSIONS` | `permit-pty` | with `WAG_GATEWAY_SSH_SIGN=on`: the only extensions a certificate from the gateway may carry, comma-separated: `permit-pty`, `permit-X11-forwarding`, `permit-agent-forwarding`, `permit-port-forwarding`, `permit-user-rc` |
+| `WAG_GATEWAY_SSH_CA_KEY` | unset | with `WAG_GATEWAY_SSH_SIGN=on`: the gateway CA's public key (an authorized_keys line); set, a certificate signed by any other CA is refused. Recommended |
 | `VAULT_ADDR` | unset | **switches certificates on** (needs sign-in): Vault's address, e.g. `https://vault.example`. The relay calls it to sign (and must reach it and trust its TLS certificate); the browser calls it for the keychain and while the relay cannot reach it, so Vault must also allow this page's origin (CORS). A `VAULT_ADDR` that is in the environment for another reason (a platform that sets it for every workload) switches this on too, and then needs the `OIDC_*` settings and the two `VAULT_*` ones below, or the relay refuses everything |
 | `VAULT_JWT_MOUNT` | `jwt` | mount path of Vault's JWT auth method |
 | `VAULT_JWT_ROLE` | unset | the JWT role to log in with. Required with `VAULT_ADDR` |

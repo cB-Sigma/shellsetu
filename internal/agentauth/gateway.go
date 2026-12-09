@@ -51,7 +51,16 @@ const (
 type gatewayError struct{ reason, detail string }
 
 func (e *gatewayError) Error() string { return "gateway token refused: " + e.reason + ": " + e.detail }
-func (e *gatewayError) Unwrap() error { return ErrNotAnAccessToken }
+func (e *gatewayError) Unwrap() error {
+	if e.reason == gatewayKeysDown {
+		return ErrKeysUnavailable
+	}
+	return ErrNotAnAccessToken
+}
+
+// ErrKeysUnavailable: the gateway's keys cannot be read now (or are older than their maximum age), so a token cannot
+// be checked: answered 503, never as a bad token, so that a client keeps a token that may well be good.
+var ErrKeysUnavailable = errors.New("the gateway's keys cannot be read now")
 
 func refuseGateway(reason, detail string) error { return &gatewayError{reason: reason, detail: detail} }
 
@@ -119,7 +128,7 @@ func NewGateway(cfg *config.WAGGateway, client *http.Client, opt Options) (*Auth
 	}
 	a := &Authority{issuer: cfg.RelayIssuer, logger: opt.Logger, now: opt.Now, agents: cfg.Agents}
 	if cfg.LoginKey.Source != "" {
-		if err := a.useKey(cfg.LoginKey, opt); err != nil {
+		if err := a.useKey(cfg.LoginKey, "WAG_GATEWAY_LOGIN_KEY", opt); err != nil {
 			return nil, err
 		}
 	}
@@ -138,6 +147,9 @@ func (a *Authority) GatewayIssuer() string {
 	}
 	return a.gateway.issuer
 }
+
+// HasLoginKey reports whether the authority has a key for its login tokens (WAG_GATEWAY_LOGIN_KEY, in gateway mode).
+func (a *Authority) HasLoginKey() bool { return a != nil && a.signer != nil }
 
 // PeopleViaClients reports whether persons acting through a client are taken: ID-JAG on, or gateway mode with people.
 func (a *Authority) PeopleViaClients() bool {
@@ -165,7 +177,7 @@ func (g *gateway) looks(token string) (bool, bool) {
 }
 
 // verified checks the token's signature under a key of the gateway's and its claims common to both shapes.
-func (g *gateway) verified(token string) (gatewayClaims, error) {
+func (g *gateway) verified(ctx context.Context, token string) (gatewayClaims, error) {
 	jws, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{jose.ES256, jose.EdDSA})
 	if err != nil || len(jws.Signatures) != 1 {
 		return gatewayClaims{}, refuseGateway(gatewayMalformed, "not a compact JWS signed ES256 or EdDSA")
@@ -175,7 +187,7 @@ func (g *gateway) verified(token string) (gatewayClaims, error) {
 	if _, crit := header.ExtraHeaders["crit"]; crit || typ != accessTokenType || header.KeyID == "" {
 		return gatewayClaims{}, refuseGateway(gatewayMalformed, "typ is not at+jwt, a crit header, or no kid")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), gatewayFetchWait)
+	ctx, cancel := context.WithTimeout(ctx, gatewayFetchWait)
 	defer cancel()
 	key, err := g.keys.key(ctx, header.KeyID)
 	if err != nil {
@@ -213,8 +225,8 @@ func (g *gateway) current(claims gatewayClaims) error {
 }
 
 // agent is the relay's agent an agent's gateway token maps to, as the configuration says now.
-func (a *Authority) gatewayAgent(token string) (Agent, error) {
-	claims, err := a.gateway.verified(token)
+func (a *Authority) gatewayAgent(ctx context.Context, token string) (Agent, error) {
+	claims, err := a.gateway.verified(ctx, token)
 	if err != nil {
 		return Agent{}, a.gateway.logged(err, claims)
 	}
@@ -239,9 +251,9 @@ func (a *Authority) gatewayAgent(token string) (Agent, error) {
 }
 
 // gatewayPerson is the relay's person a person's gateway token is, via its client, as the configuration says now.
-func (a *Authority) gatewayPerson(token string) (PersonViaClient, error) {
+func (a *Authority) gatewayPerson(ctx context.Context, token string) (PersonViaClient, error) {
 	g := a.gateway
-	claims, err := g.verified(token)
+	claims, err := g.verified(ctx, token)
 	if err != nil {
 		return PersonViaClient{}, g.logged(err, claims)
 	}
@@ -255,20 +267,7 @@ func (a *Authority) gatewayPerson(token string) (PersonViaClient, error) {
 		return PersonViaClient{}, g.logged(refuseGateway(gatewayPersonUnlinked, "no person of the relay's is this gateway user"), claims)
 	}
 	return PersonViaClient{User: g.people[index].RelayUser, ClientID: claims.ClientID, Registration: p.IdentityProvider,
-		Expires: time.Unix(claims.Expires, 0)}, nil
-}
-
-// GatewayPrincipals are the principals the gateway may sign for the person relayUser (WAG_GATEWAY_SSH_SIGN).
-func (a *Authority) GatewayPrincipals(relayUser string) []string {
-	if !a.Gateway() {
-		return nil
-	}
-	for _, person := range a.gateway.people {
-		if person.RelayUser == relayUser {
-			return slices.Clone(person.Principals)
-		}
-	}
-	return nil
+		Expires: time.Unix(claims.Expires, 0), Principals: slices.Clone(g.people[index].Principals)}, nil
 }
 
 // logged logs a refusal of a token whose signature held (anyone can send a bad token: those are not worth a line

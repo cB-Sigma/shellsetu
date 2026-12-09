@@ -159,3 +159,66 @@ func TestTheLoginKeyIsNeededOnlyForLoginTokens(t *testing.T) {
 		t.Errorf("a login key without Vault: %+v %q", g, warnings)
 	}
 }
+
+func TestMoreGatewaySettingsThatLeaveItOff(t *testing.T) {
+	cases := map[string]struct {
+		extra map[string]string
+		want  string
+	}{
+		"a non-canonical audience": {map[string]string{keyGatewayAudience: "https://MCP.example.com/mcp/"}, "fronts the relay"},
+		"no sign-in":               {map[string]string{testIssuer: ""}, "needs sign-in"},
+		"no PUBLIC_HOST":           {map[string]string{testPublicHost: ""}, "needs PUBLIC_HOST"},
+		"the sign-in's issuer":     {map[string]string{keyGatewayIssuer: "https://login.example.com/tenant/v2.0"}, "OIDC_ISSUER"},
+		"an unknown extension":     {map[string]string{keyGatewaySSHSign: "on", keyGatewaySSHExt: "permit-everything"}, "names something other than"},
+		"a CA key that is not one": {map[string]string{keyGatewaySSHSign: "on", keyGatewaySSHCA: "not a key"}, "authorized_keys form"},
+	}
+	document := gatewayDocument()
+	document["people"] = []any{map[string]any{"user": "ada", "relay_user": "ada@example.com", "principals": []string{"ops"}}}
+	for name, c := range cases {
+		g, _, warnings := gatewayWarning(gatewayEnv(t, document, c.extra))
+		if g != nil || !strings.Contains(warnings, c.want) {
+			t.Errorf("%s: %+v %q", name, g, warnings)
+		}
+	}
+	lookalike := gatewayDocument()
+	lookalike["people"] = []any{map[string]any{"user": "\uff57ag:deploy", "relay_user": "ada@example.com"}}
+	if g, _, warnings := gatewayWarning(gatewayEnv(t, lookalike, nil)); g != nil || !strings.Contains(warnings, "reads as an agent") {
+		t.Errorf("a gateway user that reads as an agent: %+v %q", g, warnings)
+	}
+	contents, _ := json.Marshal(gatewayDocument())
+	trailing := gatewayEnv(t, gatewayDocument(), map[string]string{keyGatewayConfig: writeWAGFile(t, "trailing.json", append(contents, []byte(` {}`)...), 0o644)})
+	if g, _, warnings := gatewayWarning(trailing); g != nil || !strings.Contains(warnings, `is not one JSON object`) {
+		t.Errorf("data after the object: %+v %q", g, warnings)
+	}
+}
+
+func TestGatewayModeIsAskedForInAnyCase(t *testing.T) {
+	if g, _, warnings := gatewayWarning(gatewayEnv(t, gatewayDocument(), map[string]string{keyWAGAccess: "Gateway"})); g == nil || warnings != "" {
+		t.Errorf("WAG_ACCESS=Gateway: %+v %q", g, warnings)
+	}
+}
+
+func TestEachCertificatePathNeedsOnlyItsOwnLoginSettings(t *testing.T) {
+	vault := map[string]string{keyCertIssuer: IssuerVault, keyVaultAddr: "https://vault.example.com", keyVaultRole: "people", keyVaultSignPath: "ssh/sign/people",
+		keyGatewayLoginKey: "file:" + signingKeyFile(t, elliptic.P256(), 0o600)}
+	agentsOnly, peopleOnly := gatewayDocument(), gatewayDocument()
+	delete(agentsOnly, "people")
+	delete(peopleOnly, "agents")
+	agents := map[string]string{keyWAGIssuerAudience: "gateway-agents", keyWAGVaultMount: "jwt-agents", keyWAGVaultRole: "agents", keyWAGVaultSignPath: "ssh-agents/sign/agents"}
+	people := map[string]string{keyIDJAGIssuerAudience: "gateway-people", keyIDJAGVaultMount: "jwt-clients", keyIDJAGVaultRole: "people", keyIDJAGVaultSignPath: "ssh-clients/sign/people"}
+	for name, c := range map[string]struct {
+		document map[string]any
+		settings map[string]string
+	}{"agents only": {agentsOnly, agents}, "people only": {peopleOnly, people}} {
+		settings := map[string]string{}
+		for _, part := range []map[string]string{vault, c.settings} {
+			for k, v := range part {
+				settings[k] = v
+			}
+		}
+		g, _, warnings := gatewayWarning(gatewayEnv(t, c.document, settings))
+		if g == nil || warnings != "" {
+			t.Errorf("%s: %+v %q", name, g, warnings)
+		}
+	}
+}

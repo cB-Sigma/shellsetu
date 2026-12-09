@@ -53,7 +53,7 @@ func (c *PersonCertificateIssuer) Sign(ctx context.Context, request certs.Reques
 	if request.Agent != nil || request.Client == "" {
 		return nil, errNotAPersonViaClient
 	}
-	person, err := c.authority.VerifyPersonToken(request.IDToken)
+	person, err := c.authority.VerifyPerson(ctx, request.IDToken)
 	if err != nil || person.User != request.User || person.ClientID != request.Client {
 		return nil, errNotAPersonViaClient
 	}

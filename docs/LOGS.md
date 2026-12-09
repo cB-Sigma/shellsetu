@@ -243,14 +243,14 @@ INFO, at startup.
 
 ### `agents' certificates are signed on an agents' path`
 
-INFO, at startup, with WAG and certificates on: each agent of `WAG_CONFIG` has its certificates signed for its own
+INFO, at startup, with WAG (or gateway mode) and certificates on: each agent of `WAG_CONFIG` (or `WAG_GATEWAY_CONFIG`) has its certificates signed for its own
 principal only, by Vault's or OpenBao's agent role (`WAG_VAULT_*`), step-ca with a login token of the relay's, or the
 relay's own CA.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `issuer` | string | no | `vault`, `openbao`, `step-ca` or `local` |
-| `agents` | integer | no | how many agents `WAG_CONFIG` maps |
+| `issuer` | string | no | `vault`, `openbao`, `step-ca`, `local`, or `wag-gateway` (`WAG_GATEWAY_SSH_SIGN`) |
+| `agents` | integer | no | how many agents `WAG_CONFIG` (or, in gateway mode, `WAG_GATEWAY_CONFIG`) maps |
 
 ### `WAG access is off: its authorization server cannot be built`
 
@@ -399,7 +399,7 @@ INFO, at startup.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `issuer` | string | no | `vault`, `openbao`, `step-ca` or `local` |
+| `issuer` | string | no | `vault`, `openbao`, `step-ca`, `local`, or `wag-gateway` (`WAG_GATEWAY_SSH_SIGN`) |
 | `principals` | string | no | the principals the relay's login token names (Vault, OpenBao, step-ca); empty with `local`, whose person policy decides |
 | `audience` | string | no | `IDJAG_ISSUER_AUDIENCE`: the login token's audience, which picks the role (Vault, OpenBao) or the provisioner (step-ca); empty with `local` |
 
@@ -447,15 +447,17 @@ signature fails). A token of the gateway's the relay does not take; the request 
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
-| `reason` | string | no | `malformed`, `key_unknown`, `keys_unavailable`, `signature_invalid`, `claims_invalid` (a claim the relay does not know, of another type, or missing), `audience_not_taken`, `expired`, `shape_unknown` (neither an agent's with a prefixed subject nor a person's via a client), `agent_not_mapped` (no entry of `agents`, or several), `person_not_linked` |
+| `reason` | string | no | `malformed`, `key_unknown`, `keys_unavailable` (answered 503, not 401), `signature_invalid`, `claims_invalid` (a claim the relay does not know, of another type, or missing), `audience_not_taken`, `expired`, `shape_unknown` (neither an agent's with a prefixed subject nor a person's via a client), `agent_not_mapped` (no entry of `agents`, or several), `person_not_linked` |
 | `detail` | string | no | what exactly |
 | `sub` | string | yes | the token's subject, when its signature held |
 | `client_id` | string | no | the token's client, when its signature held |
 
 ### `the gateway's keys cannot be read`
 
-WARN. A fetch of `WAG_GATEWAY_JWKS_URL` failed. Keys the relay holds keep working; a token of a key it does not hold
-is refused, and the key set is asked for again 5 s later at the earliest.
+WARN. A fetch of `WAG_GATEWAY_JWKS_URL` failed (a redirect, which is never followed, included). Keys the relay holds
+keep working until they are 10 minutes old, never longer; until the key set is read again, a token the relay cannot
+check (a key it does not hold, or keys past that age) is answered 503 `temporarily_unavailable` with `Retry-After: 1`,
+and the key set is asked for again 5 s later at the earliest.
 
 | Field | Type | Personal data | Meaning |
 | --- | --- | --- | --- |
@@ -799,7 +801,7 @@ certificate.
 | `client_kind` | string | no | `browser`, `cli` or `agent`: what the client said it is (a claim, never a check; `browser` when it said nothing) |
 | `credential_kind` | string | no | *(sign-in)* `agent` when the token is the agent app's (`OIDC_AGENT_CLIENT_ID`), whatever the client said; `person` otherwise (GUIDE.md, "Agents") |
 | `issuer` | string | no | `vault`, `openbao`, `step-ca`, `local`, or `wag-gateway` (`WAG_GATEWAY_SSH_SIGN`) |
-| `agent` | string | no | *(an agent of the relay's, WAG)* its name in `WAG_CONFIG`; `user` is then `wag:<name>` |
+| `agent` | string | no | *(an agent of the relay's, WAG)* its name in `WAG_CONFIG` (in gateway mode, `WAG_GATEWAY_CONFIG`); `user` is then `wag:<name>` |
 | `registration` | string | no | *(an agent of the relay's)* the registration its grant matched |
 | `workspace` | string | no | *(an agent of the relay's)* its grant's `workspace`, when it had one |
 | `agent_id` | string | no | *(an agent of the relay's)* its grant's `agent_id`, when it had one |

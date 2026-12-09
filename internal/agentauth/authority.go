@@ -117,7 +117,7 @@ func New(cfg *config.WAG, opt Options) (*Authority, error) {
 	a := &Authority{issuer: cfg.Issuer, perMinute: cfg.TokenRequestsPerMinute, lifetime: cfg.TokenLifetime, validator: validator,
 		logger: opt.Logger, now: opt.Now, agents: cfg.Agents, resources: config.RegistrationResources(cfg.Registrations),
 		relayResources: cfg.RelayResources}
-	if err := a.useKey(cfg.SigningKey, opt); err != nil {
+	if err := a.useKey(cfg.SigningKey, "RELAY_SIGNING_KEY", opt); err != nil {
 		return nil, err
 	}
 	if opt.IDJAG != nil {
@@ -157,10 +157,10 @@ func redisOptions(address string) (*redis.Options, error) {
 }
 
 // useKey sets the signer: the file's key, or the key service's, whose public half Start reads.
-func (a *Authority) useKey(key config.RelaySigningKey, opt Options) error {
+func (a *Authority) useKey(key config.RelaySigningKey, setting string, opt Options) error {
 	if key.Source == config.KeySourceFile {
 		if key.Private == nil {
-			return errors.New("RELAY_SIGNING_KEY: no key was read")
+			return errors.New(setting + ": no key was read")
 		}
 		a.signer = newFileSigner(key.Private.Key())
 		return nil
@@ -170,7 +170,7 @@ func (a *Authority) useKey(key config.RelaySigningKey, opt Options) error {
 		backend = kms.New(key.Source, key.Ref)
 	}
 	if backend == nil {
-		return fmt.Errorf("RELAY_SIGNING_KEY: this build has no %s support", key.Source)
+		return fmt.Errorf("%s: this build has no %s support", setting, key.Source)
 	}
 	a.service = &serviceSigner{backend: backend, logger: opt.Logger}
 	a.signer = a.service

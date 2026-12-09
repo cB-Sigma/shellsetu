@@ -111,6 +111,11 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	if r.access.Certificates == nil && !r.access.GatewaySigns {
+		// No issuer at all: said before anything else is read or counted, for agents and people alike.
+		respond.Refusal(w, http.StatusNotFound, codeCertificatesOff, "this service does not sign certificates")
+		return
+	}
 	asked, ok := publicKeyFrom(w, req)
 	if !ok {
 		return
@@ -124,7 +129,7 @@ func (r *Relay) issueCertificate(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if service == nil {
-		// An agent's and a person via a client's paths say so themselves (agents.go, viaclient.go).
+		// Only with the gateway signing for agents and people via clients (GatewaySigns) and no issuer for people.
 		respond.Refusal(w, http.StatusNotFound, codeCertificatesOff, "this service does not sign certificates")
 		return
 	}
@@ -362,9 +367,10 @@ func (b *issuedBook) vouches(claim certificateClaim, who accessapi.Person, now t
 	return ok && held.user == user && held.client == who.ViaClient && now.Before(held.validBefore)
 }
 
-// certificateRequest is what the issuer is asked: the person's own token, or for an agent of the relay's, no token at
-// all (the agents' issuer logs in with one of the relay's own) and its mapping, checked again. When it cannot, it has
-// answered.
+// certificateRequest is what the issuer is asked: the person's own token (or a person via a client's access token,
+// which their path checks again), or for an agent of the relay's, its mapping, checked again, and its access token,
+// which only the gateway's signing passes on (the agents' issuer logs in with a login token of the relay's own, or
+// signs itself). When it cannot, it has answered.
 func (r *Relay) certificateRequest(w http.ResponseWriter, req *http.Request, who accessapi.Person, claims oidc.Claims, asked certificateAsk) (certs.Request, bool) {
 	if who.ViaClient != "" {
 		// The person via the client: their access token, which the path checks again, and the principals asked for.

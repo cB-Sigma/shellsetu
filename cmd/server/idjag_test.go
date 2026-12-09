@@ -2,10 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/cb-sigma/shellsetu/internal/agentauth"
 	"github.com/cb-sigma/shellsetu/internal/config"
 )
 
@@ -43,5 +53,57 @@ func TestGatewayModeUsesItsOwnLoginSettings(t *testing.T) {
 	}
 	if agentLogins(config.Config{}) != nil || personLogins(config.Config{}) != nil || relayAgents(config.Config{}) != nil {
 		t.Error("settings without WAG or the gateway")
+	}
+}
+
+// gatewayConfig is config.Load of gateway mode with Vault, a login key and the agents' Vault path, plus extra.
+func gatewayConfig(t *testing.T, extra map[string]string) config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "gateway.json")
+	_ = os.WriteFile(file, []byte(`{"agents": [{"name": "deploy", "registration": "managed", "agent_id": "agent-1", "principal": "agent-deploy",
+		"targets": ["web-*"]}], "people": [{"user": "ada", "relay_user": "ada@example.com", "principals": ["ops"]}]}`), 0o600)
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.MarshalECPrivateKey(key)
+	keyFile := filepath.Join(dir, "login.pem")
+	_ = os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600)
+	env := map[string]string{"OIDC_ISSUER": "https://login.example.com/tenant/v2.0", "OIDC_CLIENT_ID": "page", "PUBLIC_HOST": "ssh.example.com",
+		"AGENT_ACCESS": "on", "AGENT_TARGETS": "web-*", "WAG_ACCESS": "gateway", "WAG_GATEWAY_ISSUER": "https://gateway.example.com",
+		"WAG_GATEWAY_JWKS_URL": "https://gateway.example.com/jwks.json", "WAG_GATEWAY_AUDIENCE": "https://mcp.example.com/mcp", "WAG_GATEWAY_CONFIG": file,
+		"VAULT_ADDR": "https://vault.invalid", "VAULT_JWT_ROLE": "people", "VAULT_SSH_SIGN_PATH": "ssh/sign/people", "VAULT_SSH_PRINCIPALS": "ops",
+		"WAG_GATEWAY_LOGIN_KEY": "file:" + keyFile, "WAG_ISSUER_AUDIENCE": "gateway-agents", "WAG_VAULT_JWT_MOUNT": "jwt-agents",
+		"WAG_VAULT_JWT_ROLE": "agents", "WAG_VAULT_SSH_SIGN_PATH": "ssh-agents/sign/agents", "IDJAG_ISSUER_AUDIENCE": "gateway-people",
+		"IDJAG_VAULT_JWT_MOUNT": "jwt-clients", "IDJAG_VAULT_JWT_ROLE": "people", "IDJAG_VAULT_SSH_SIGN_PATH": "ssh-clients/sign/people"}
+	for k, v := range extra {
+		env[k] = v
+	}
+	cfg, warnings := config.Load(func(key string) string { return env[key] })
+	if cfg.Gateway == nil {
+		t.Fatalf("gateway mode is off: %v", warnings)
+	}
+	return cfg
+}
+
+func TestGatewayModeIsWiredForEitherWayOfSigning(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for name, c := range map[string]struct {
+		extra  map[string]string
+		issuer string
+	}{
+		"the relay's paths": {nil, config.IssuerVault},
+		"the gateway signs": {map[string]string{"WAG_GATEWAY_SSH_SIGN": "on", "WAG_GATEWAY_LOGIN_KEY": ""}, agentauth.GatewaySSHName},
+	} {
+		cfg := gatewayConfig(t, c.extra)
+		access := newAccess(ctx, logger, cfg.Access)
+		authority := agentAuthority(ctx, logger, cfg, access)
+		if !authority.Gateway() || access.AgentCertificates == nil || access.ClientCertificates == nil ||
+			access.AgentCertificates.Name() != c.issuer || access.ClientCertificates.Name() != c.issuer || access.GatewaySigns != (c.issuer == agentauth.GatewaySSHName) {
+			t.Errorf("%s: %+v", name, access)
+		}
+		if authority.HasLoginKey() == (c.issuer == agentauth.GatewaySSHName) {
+			t.Errorf("%s: login key %v", name, authority.HasLoginKey())
+		}
 	}
 }

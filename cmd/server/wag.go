@@ -60,7 +60,8 @@ func agentCertificates(logger *slog.Logger, cfg config.Config, authority *agenta
 		return
 	}
 	if cfg.Gateway != nil && cfg.Gateway.SSHSign {
-		access.AgentCertificates, access.AgentCertificatesWAGOnly = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil), logger), true
+		access.AgentCertificates, access.AgentCertificatesWAGOnly = certs.NewService(agentauth.NewGatewaySSHIssuer(authority, nil, gatewaySSHOptions(cfg.Gateway)), logger), true
+		access.GatewaySigns = true
 		logger.Info(logAgentsPath, logIssuer, agentauth.GatewaySSHName, logAgents, len(cfg.Gateway.Agents))
 		return
 	}
@@ -180,4 +181,21 @@ func newGateway(ctx context.Context, logger *slog.Logger, cfg *config.WAGGateway
 		"gateway_issuer", cfg.Issuer, "jwks_url", cfg.JWKSURL, "audiences", strings.Join(cfg.Audiences, ","), logAgents, len(cfg.Agents),
 		"people", len(cfg.People), "login_key_source", cfg.LoginKey.Source, "ssh_sign", cfg.SSHSign)
 	return authority
+}
+
+// agentAuthority builds the relay's authority for agents and people via clients (WAG and ID-JAG, or gateway mode;
+// nil for none) and sets their certificate paths on access.
+func agentAuthority(ctx context.Context, logger *slog.Logger, cfg config.Config, access *httpapi.Access) *agentauth.Authority {
+	authority := newWAG(ctx, logger, cfg.WAG, cfg.IDJAG)
+	if cfg.Gateway != nil {
+		authority = newGateway(ctx, logger, cfg.Gateway)
+	}
+	agentCertificates(logger, cfg, authority, access)
+	clientCertificates(logger, cfg, authority, access)
+	return authority
+}
+
+// gatewaySSHOptions are what a certificate from the gateway may be (WAG_GATEWAY_SSH_EXTENSIONS, WAG_GATEWAY_SSH_CA_KEY).
+func gatewaySSHOptions(cfg *config.WAGGateway) agentauth.GatewaySSHOptions {
+	return agentauth.GatewaySSHOptions{Extensions: cfg.SSHExtensions, CAKey: cfg.SSHCAKey}
 }
