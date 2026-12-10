@@ -40,7 +40,7 @@ spec:
     spec:
       containers:
         - name: shellsetu
-          image: ghcr.io/cb-sigma/shellsetu:0.1.0
+          image: ghcr.io/cb-sigma/shellsetu:0.2.0
           ports:
             - {name: http, containerPort: 8080}
           envFrom:

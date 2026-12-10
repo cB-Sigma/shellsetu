@@ -18,13 +18,13 @@ the process's memory and never written anywhere.
 ## Install
 
 Download the archive for your system from the
-[GitHub release](https://github.com/cb-sigma/shellsetu/releases/tag/v0.1.0). Builds exist for Linux, macOS and
+[GitHub release](https://github.com/cb-sigma/shellsetu/releases/tag/v0.2.0). Builds exist for Linux, macOS and
 Windows on amd64 and arm64, with a `checksums.txt`.
 
 === "Linux / macOS"
 
     ```sh
-    VERSION=0.1.0
+    VERSION=0.2.0
     OS=linux        # or darwin
     ARCH=amd64      # or arm64
     curl -fsSLO "https://github.com/cb-sigma/shellsetu/releases/download/v${VERSION}/shellsetu_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -38,7 +38,7 @@ Windows on amd64 and arm64, with a `checksums.txt`.
 === "Windows (PowerShell)"
 
     ```powershell
-    $Version = "0.1.0"
+    $Version = "0.2.0"
     Invoke-WebRequest "https://github.com/cb-sigma/shellsetu/releases/download/v$Version/shellsetu_${Version}_windows_amd64.zip" -OutFile shellsetu.zip
     Expand-Archive shellsetu.zip -DestinationPath "$env:LOCALAPPDATA\shellsetu"
     & "$env:LOCALAPPDATA\shellsetu\shellsetu.exe" version
@@ -52,7 +52,7 @@ Windows on amd64 and arm64, with a `checksums.txt`.
     With Go 1.27 or newer (the binary then reports its version as `dev`):
 
     ```sh
-    go install github.com/cb-sigma/shellsetu/cmd/shellsetu@v0.1.0
+    go install github.com/cb-sigma/shellsetu/cmd/shellsetu@v0.2.0
     ```
 
 === "From source"

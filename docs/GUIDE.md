@@ -2009,9 +2009,8 @@ A flag given wins over its environment variable.
   never what a call carried or returned), and the lines in [LOGS.md](LOGS.md#the-remote-mcp-service).
 
 **Deploying it** (for whoever runs the platform's containers; the image and manifests are theirs): one more service,
-separate from the relay, running the `shellsetu` binary (from a [GitHub release](https://github.com/cb-sigma/shellsetu/releases)
-after 0.1.0, which predates `mcp serve`; until then `go install github.com/cb-sigma/shellsetu/cmd/shellsetu@main` or
-`make cli`) with `mcp serve` and the settings above as environment variables. It needs:
+separate from the relay, running the `shellsetu` binary (from a [GitHub release](https://github.com/cb-sigma/shellsetu/releases),
+0.2.0 or later, or `make cli`) with `mcp serve` and the settings above as environment variables. It needs:
 
 - inbound HTTPS from the agents' platform at the resource's host, on the default port (its own TLS, or a proxy's with
   `--behind-tls` that passes `Host` on);
