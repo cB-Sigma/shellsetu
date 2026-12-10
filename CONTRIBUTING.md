@@ -78,7 +78,7 @@ Commit messages: a short imperative subject (`Ask again for a password after a r
 
 ## Releasing (maintainers)
 
-Tag `vX.Y.Z` on `main` and push the tag. The release workflow runs the checks, publishes the container image to `ghcr.io/cb-sigma/shellsetu`, and creates a GitHub release with the command-line client for Linux, macOS and Windows.
+First add a section `## X.Y.Z` to [CHANGELOG.md](CHANGELOG.md) on `main`: the release is refused without one, and that section becomes the GitHub release's notes (`scripts/release-notes.sh X.Y.Z` prints it). Then tag `vX.Y.Z` on `main` and push the tag, or run the Release workflow on `main` with the version. The release workflow runs the checks, publishes the container image to `ghcr.io/cb-sigma/shellsetu`, and creates a GitHub release with the command-line client for Linux, macOS and Windows.
 
 ## License
 
