@@ -52,21 +52,32 @@ folder.
 ### Dependency advisories
 
 `overrides` in `package.json` lift vulnerable transitive packages where the newer version keeps the API its parent
-calls; each one was checked against the code that uses it. These advisories remain, because their only fix is a major
-version that Backstage does not support yet or that breaks the package that uses it (`npm audit` lists them):
+calls; each one was checked against the code that uses it. For example, `css-what` 8 under `css-select` 4 (in
+`@backstage/cli`'s `svgo`, `cssnano` and `html-webpack-plugin` → `pretty-error` → `renderkid`) clears three css-what
+advisories and with them that whole chain. These advisories remain, because their only fix is a major version that
+Backstage does not support yet or that breaks the package that uses it. `npm audit` lists them (21 entries: 2 high,
+14 moderate, 5 low), and most of the entries are packages that only contain one of these:
 
-- `react-router` 6 (GHSA-x8j4-g9rr-8j87, GHSA-wrjc-x8rr-h8h6, GHSA-7m2v-44vx-v55w, GHSA-337j-9hxr-rhxg): fixed in 7 only,
-  and Backstage apps run React Router 6. Here it is a development dependency; the frontend plugin takes it as a peer
-  dependency, so a Backstage app uses its own copy.
-- `tar` 7 under `@backstage/backend-defaults` (the node-tar extraction advisories): fixed in 8 only, whose `Parser`
-  no longer works with the URL reader's `TarArchiveResponse`. It comes in through `@backstage/backend-test-utils`, for
-  the tests here, which read no archives; a Backstage backend uses its own `backend-defaults`.
-- `glob` 7 and 8 (GHSA-c6wh-w8c3-cv3g) under `npm-packlist`, `replace-in-file` and `react-dev-utils`, all part of
-  `@backstage/cli`: the fixed glob has a different API. Build tooling only, and it needs an absolute `ignore` pattern
-  under a folder whose path contains braces.
-- `uuid` 3 under `@material-table/core` (GHSA-w5hq-g745-h8pq): uuid 11 drops the call material-table makes, and the
-  flaw needs a `buf` argument that material-table never passes.
-- `elliptic` (GHSA-848j-6mx2-7j84, low) in the browser polyfills of `@backstage/cli`: no fixed version exists.
+- `react-router` 6 (high: GHSA-x8j4-g9rr-8j87, a ReDoS in route matching; moderate: GHSA-wrjc-x8rr-h8h6,
+  GHSA-7m2v-44vx-v55w, GHSA-337j-9hxr-rhxg): fixed in 7 only. The current Backstage packages this plugin uses
+  (`core-components`, `core-plugin-api`, `plugin-catalog-react`) still require `react-router-dom` ^6.30.2. Here it is
+  a development dependency; the frontend plugin takes it as a peer dependency, so a Backstage app uses its own copy.
+- `tar` 7 under `@backstage/backend-defaults` 0.19 (high: the node-tar extraction advisories, GHSA-7c32-79xj-j3jp and
+  others): fixed in 8 only. An override to tar 8 breaks that version's `TarArchiveResponse` (its `Parser` and
+  `extract` calls fail, and `archive()` crashes the process). It comes in through `@backstage/backend-test-utils`, for
+  the tests here, which read no archives; a Backstage backend uses its own `backend-defaults`. Backstage's next
+  release line (`backend-defaults` 0.20, `backend-test-utils` 1.13) moves to tar 8; take it once it is released.
+- `glob` 7 and 8 (moderate: GHSA-c6wh-w8c3-cv3g) under `npm-packlist`, `replace-in-file` and `react-dev-utils`, all
+  part of `@backstage/cli`: they call glob's callback API, which the fixed glob no longer has. Build tooling only, and
+  the flaw needs an absolute `ignore` pattern under a folder whose path contains braces.
+- `uuid` 3 under `@material-table/core` (moderate: GHSA-w5hq-g745-h8pq): uuid 11 has no default export, which
+  material-table calls (`uuid.default.v4()`), and the flaw is in v3, v5 and v6 with a `buf` argument, while
+  material-table only calls v4 without one. This one is in the frontend plugin's runtime tree, through
+  `@backstage/core-components`.
+- `elliptic` (low: GHSA-848j-6mx2-7j84) in the browser polyfills of `@backstage/cli`: no fixed version exists.
+
+For `@backstage/cli` and its `cli-*` modules, `npm audit` offers `@backstage/cli` 0.35.4: that is a downgrade, and it
+still contains the same glob and elliptic.
 
 ## Releasing
 
