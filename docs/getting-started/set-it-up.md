@@ -19,7 +19,7 @@ flowchart LR
 
 ## 1. Run the relay
 
-ShellSetu is one image: `ghcr.io/cb-sigma/shellsetu:0.1.0`. It listens on 8080, runs as a non-root user (65532) on a
+ShellSetu is one image: `ghcr.io/cb-sigma/shellsetu:0.2.0`. It listens on 8080, runs as a non-root user (65532) on a
 distroless base, writes nothing to disk, and needs no environment to start. TLS ends at your ingress or load
 balancer, in front of it.
 
@@ -30,7 +30,7 @@ balancer, in front of it.
       -e PUBLIC_HOST=ssh.example.com \
       -e TRUSTED_PROXIES=10.42.0.0/16 \
       -e SSH_TARGETS=web-1=10.20.0.14,db-1=10.20.0.15 \
-      ghcr.io/cb-sigma/shellsetu:0.1.0
+      ghcr.io/cb-sigma/shellsetu:0.2.0
     ```
 
     Put a TLS-terminating reverse proxy in front that passes the `Host` header through unchanged and supports
@@ -53,7 +53,7 @@ balancer, in front of it.
         spec:
           containers:
             - name: shellsetu
-              image: ghcr.io/cb-sigma/shellsetu:0.1.0
+              image: ghcr.io/cb-sigma/shellsetu:0.2.0
               ports:
                 - containerPort: 8080
               env:

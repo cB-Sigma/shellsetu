@@ -83,7 +83,7 @@ A sketch for Kubernetes:
           volumeMounts:
             - {name: tailscale-socket, mountPath: /var/run/tailscale}
         - name: shellsetu
-          image: ghcr.io/cb-sigma/shellsetu:0.1.0
+          image: ghcr.io/cb-sigma/shellsetu:0.2.0
           env:
             - {name: TAILSCALE_LOCALAPI_SOCKET, value: /var/run/tailscale/tailscaled.sock}
             - {name: TAILSCALE_CAPABILITY, value: example.com/cap/shellsetu}

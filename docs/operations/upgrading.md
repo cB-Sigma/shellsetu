@@ -38,6 +38,11 @@ sign-ins and trusted host keys stay in the configuration directory.
 
 These come from the guide; check the release notes for your versions.
 
+- **0.2.0.** Everything new (WAG agents, the remote MCP service, ID-JAG, gateway mode, the external policy) is off
+  by default. With Vault or OpenBao, the page now signs through Vault itself only when the relay answers 503
+  `issuer_unavailable`. A chosen port is refused for now (503) when either address family of a known server's name
+  fails to resolve. See the [changelog](https://github.com/cb-sigma/shellsetu/blob/main/CHANGELOG.md).
+
 - **Agents.** A relay with agent access in its code refuses `shellsetu mcp` (403 `agent_access_off`) until you set
   `AGENT_ACCESS=on` and `AGENT_TARGETS`. Then, since the relay signs no certificate for agents, `shellsetu mcp` needs
   `--identity <key>`, and where the relay has an agent app, `shellsetu login --agent` first. At Entra ID the agent

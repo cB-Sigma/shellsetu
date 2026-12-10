@@ -16,7 +16,7 @@ Name the servers the relay may reach as `name=host` or `name=host:port`, comma-s
 docker run --rm -p 8080:8080 \
   -e PUBLIC_HOST=localhost:8080 \
   -e SSH_TARGETS=web-1=192.0.2.10,db-1=192.0.2.20:2222 \
-  ghcr.io/cb-sigma/shellsetu:0.1.0
+  ghcr.io/cb-sigma/shellsetu:0.2.0
 ```
 
 Replace the addresses with servers the container can reach. Then:
