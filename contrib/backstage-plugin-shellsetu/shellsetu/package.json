@@ -56,10 +56,10 @@
   },
   "dependencies": {
     "@backstage/catalog-model": "^1.10.3",
-    "@backstage/core-components": "^0.18.16",
+    "@backstage/core-components": "^0.18.17",
     "@backstage/filter-predicates": "^0.2.1",
     "@backstage/frontend-plugin-api": "^1.0.0",
-    "@backstage/plugin-catalog-react": "^4.0.0",
+    "@backstage/plugin-catalog-react": "^4.1.0",
     "@backstage/plugin-permission-common": "^0.9.13"
   },
   "peerDependencies": {
