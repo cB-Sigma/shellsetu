@@ -19,7 +19,7 @@
     "build": "npm run build --workspaces"
   },
   "devDependencies": {
-    "@backstage/cli": "^0.36.8",
+    "@backstage/cli": "^0.37.0",
     "@backstage/cli-defaults": "^0.1.8",
     "@jest/environment-jsdom-abstract": "^30.5.0",
     "@types/jest": "^30.0.0",
